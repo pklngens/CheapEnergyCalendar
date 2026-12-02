@@ -10,11 +10,11 @@ const FOX_CHARGE_EFFICIENCY = 0.90;
 const FOX_DEFAULT_MIN_SOC_ON_GRID = 10;
 const FOX_SKIP_CHARGING_SOC = 85;
 const FOX_DISCHARGE_PRICE_MULTIPLIER = 1.20;
-const FOX_MIN_DISCHARGE_SPREAD_EUR = 0.045;
+const FOX_MIN_DISCHARGE_SPREAD_EUR = 0.06;
 const FOX_WEEKEND_MORNING_MULTIPLIER = 1.28;
-const FOX_WEEKDAY_NO_MIDDAY_MORNING_MULTIPLIER = 1.35;
+const FOX_WEEKDAY_NO_MIDDAY_MORNING_MULTIPLIER = 1.28;
 const FOX_WEEKDAY_EVENING_START_HOUR = 17;
-const FOX_WEEKEND_EVENING_START_HOUR = 15;
+const FOX_WEEKEND_EVENING_START_HOUR = 16;
 const FOX_EVENING_BENCHMARK_START_HOUR = 17;
 const FOX_EVENING_BENCHMARK_END_HOUR = 20;
 const FOX_MIDDAY_TOPUP_QUARTERS = 7;
@@ -566,7 +566,7 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
   const baseMorningThreshold =
     getFoxDischargeThreshold(overnightWindow.averagePrice, morningMultiplier);
   const morningDischargeThreshold = !isWeekend && !hasFullMiddayCharge
-    ? Math.max(baseMorningThreshold, eveningAveragePrice * 0.80)
+    ? Math.max(baseMorningThreshold, eveningAveragePrice * 0.75)
     : baseMorningThreshold;
   const middayDischargeThreshold = middayWindow
     ? getFoxDischargeThreshold(

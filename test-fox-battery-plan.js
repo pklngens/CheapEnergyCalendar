@@ -74,7 +74,7 @@ for (const soc of [85, 100]) {
   test(`weekday midday SoC ${soc}% uses charged thresholds without scheduling a top-up`, () => {
     const plan = createPlan(createScriptContext(), createPrices(weekday), soc);
 
-    assertPrice(plan.minDischargePrice, 0.30);
+    assertPrice(plan.minDischargePrice, 0.31);
     assertPrice(plan.eveningDischargePrice, 0.17);
     assert.equal(plan.requiredQuarters, 0);
     assert.equal(plan.middayWindow, null);
@@ -88,7 +88,7 @@ test('a full battery does not apply the extra weekday morning evening-price floo
   const prices = createPrices(weekday, { overnight: 0.10, midday: 0.20, evening: 0.50 });
   const plan = createPlan(createScriptContext(), prices, 85);
 
-  assertPrice(plan.minDischargePrice, 0.145);
+  assertPrice(plan.minDischargePrice, 0.16);
   assert.equal(plan.intervals[10 * 4 + 2].workMode, 'SelfUse');
   assert.equal(plan.intervals[10 * 4 + 3].workMode, 'SelfUse');
 });
@@ -192,10 +192,10 @@ test('negative wholesale price with non-negative all-in price does not force cha
   assert.notEqual(plan.intervals[62].workMode, 'ForceCharge');
 });
 
-test('negative discharge references have a minimum threshold of 0.045 EUR/kWh', () => {
+test('negative discharge references have a minimum threshold of 0.06 EUR/kWh', () => {
   const context = createScriptContext();
 
-  assertPrice(context.getFoxDischargeThreshold(-0.20, 1.20), 0.045);
+  assertPrice(context.getFoxDischargeThreshold(-0.20, 1.20), 0.06);
 });
 
 test('below the SoC limit an unprofitable midday top-up keeps the stricter thresholds', () => {
@@ -204,9 +204,17 @@ test('below the SoC limit an unprofitable midday top-up keeps the stricter thres
 
   assert.equal(plan.middayTopUpScheduled, false);
   assert.notEqual(plan.middayWindow, null);
-  assertPrice(plan.minDischargePrice, 0.3375);
-  assertPrice(plan.eveningDischargePrice, 0.30);
+  assertPrice(plan.minDischargePrice, 0.32);
+  assertPrice(plan.eveningDischargePrice, 0.31);
   assert.ok(plan.intervals.every(interval => interval.workMode !== 'ForceCharge'));
+});
+
+test('weekday morning fallback uses 75% of the evening average without a top-up', () => {
+  const prices = createPrices(weekday, { overnight: 0.10, midday: 0.60, evening: 0.50 });
+  const plan = createPlan(createScriptContext(), prices, 50);
+
+  assert.equal(plan.middayTopUpScheduled, false);
+  assertPrice(plan.minDischargePrice, 0.375);
 });
 
 test('a full battery in the tomorrow plan does not count as a full midday charge', () => {
@@ -214,8 +222,8 @@ test('a full battery in the tomorrow plan does not count as a full midday charge
   const plan = createPlan(createScriptContext(), prices, 100, weekday, false);
 
   assert.equal(plan.middayTopUpScheduled, false);
-  assertPrice(plan.minDischargePrice, 0.3375);
-  assertPrice(plan.eveningDischargePrice, 0.30);
+  assertPrice(plan.minDischargePrice, 0.32);
+  assertPrice(plan.eveningDischargePrice, 0.31);
   assert.ok(plan.intervals.every(interval => interval.workMode !== 'ForceCharge'));
 });
 
@@ -242,10 +250,10 @@ test('a profitable top-up still schedules only its actual charging intervals', (
       interval => interval.clockIndex),
     [42, 43]
   );
-  assertPrice(middayPlan.eveningDischargePrice, 0.245);
+  assertPrice(middayPlan.eveningDischargePrice, 0.26);
   assert.equal(tomorrowPlan.middayTopUpScheduled, true);
   assert.equal(tomorrowPlan.requiredQuarters, 0);
-  assertPrice(tomorrowPlan.eveningDischargePrice, 0.245);
+  assertPrice(tomorrowPlan.eveningDischargePrice, 0.26);
   assert.deepEqual(
     Array.from(tomorrowPlan.intervals.filter(interval => interval.workMode === 'ForceCharge'),
       interval => interval.clockIndex),
@@ -258,7 +266,7 @@ test('a full midday battery preserves the weekend morning rule', () => {
 
   assertPrice(plan.minDischargePrice, 0.32);
   assertPrice(plan.eveningDischargePrice, 0.17);
-  assert.equal(plan.eveningStartHour, 15);
+  assert.equal(plan.eveningStartHour, 16);
 });
 
 test('required charge quarters scale with battery capacity and force power', () => {
@@ -403,7 +411,7 @@ test('the schedule log still says no top-up is scheduled for a full battery', ()
   assert.equal(logs.length, 1);
   assert.ok(logs[0].includes(`/${reportedMaxGroupCount} group(s)`));
   assert.equal(writes[0].groups[0].extraParam.minSocOnGrid, 10);
-  assert.match(logs[0], /morning discharge threshold 0\.3000 EUR\/kWh/);
+  assert.match(logs[0], /morning discharge threshold 0\.3100 EUR\/kWh/);
   assert.match(logs[0], /after-17:00 threshold 0\.1700 EUR\/kWh/);
   assert.match(logs[0], /midday top-up not scheduled\.$/);
 
