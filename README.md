@@ -116,6 +116,33 @@ before planning so the schedule contains no duplicate clock slots.
 `SelfUse` relies on the existing HomeWizard P1 zero-export setup. The battery
 manager does not communicate with the P1 meter.
 
+### Daily Decision Flow
+
+```mermaid
+flowchart TD
+    A[23:00 daily plan] --> B{SoC >= 85%?}
+    B -- Yes --> C[Skip primary overnight charge<br/>Use hypothetical overnight reference]
+    B -- No --> D[Plan required overnight charge<br/>in cheapest 00:00-07:00 window]
+    C --> E[Evaluate fixed 7-quarter midday top-up]
+    D --> E
+    E --> F{Both midday price checks pass?}
+    F -- Yes --> G[Schedule 7 midday ForceCharge quarters]
+    F -- No --> H[Do not schedule midday top-up]
+
+    I[10:15 re-evaluation reads live SoC] --> J{Charge quarters remain<br/>and SoC is below 85%?}
+    J -- Yes --> K[Evaluate required-length window<br/>from 10:30-15:00]
+    K --> L{Both midday price checks pass?}
+    L -- Yes --> M[Schedule remaining ForceCharge quarters]
+    L -- No --> N[Do not schedule midday top-up]
+    J -- No --> O[Do not schedule midday top-up]
+
+    P[For each non-charging interval, compare price<br/>with its applicable computed discharge threshold] --> Q{Price meets threshold?}
+    Q -- Yes --> R[SelfUse]
+    Q -- No --> S[Backup]
+    R --> T[Apply 15-minute anti-chatter filter]
+    S --> T
+```
+
 ## Setup
 
 1. Create a project at [Google Apps Script](https://script.google.com/).
