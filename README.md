@@ -59,7 +59,8 @@ The manager:
   primary charge;
 - looks for a seven-quarter (105-minute) top-up in the cheapest window from 10:00
   to 15:00, and schedules it only when the average price from 17:00 to 20:00 is
-  at least 1.18 times the candidate top-up window's average price;
+  at least 1.18 times the candidate top-up window's average price and the
+  absolute spread is at least 0.06 EUR/kWh;
 - sets **ForceCharge** for each scheduled charging window;
 - also sets **ForceCharge** for any remaining interval whose all-in consumer
   price is below `FOX_NEGATIVE_PRICE_CHARGE_THRESHOLD_EUR` (default `0`
@@ -195,7 +196,8 @@ efficiency, 85% SoC skip threshold, 1.20 discharge multiplier,
 midday top-up is scheduled, 17:00 weekday and 15:00 weekend evening starts,
 17:00 to 20:00 evening benchmark (`FOX_EVENING_BENCHMARK_START_HOUR` and
 `FOX_EVENING_BENCHMARK_END_HOUR`), seven-quarter midday top-up duration, and
-1.18 midday spread multiplier, are at the top of `FoxBatteryManager.gs`. Put
+1.18 midday spread multiplier and 0.06 EUR/kWh minimum midday spread, are at
+the top of `FoxBatteryManager.gs`. Put
 supplier-specific taxes, fees, and VAT in the optional Script Properties rather
 than source control.
 

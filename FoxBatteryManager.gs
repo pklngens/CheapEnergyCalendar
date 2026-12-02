@@ -19,6 +19,7 @@ const FOX_EVENING_BENCHMARK_START_HOUR = 17;
 const FOX_EVENING_BENCHMARK_END_HOUR = 20;
 const FOX_MIDDAY_TOPUP_QUARTERS = 7;
 const FOX_MIDDAY_SPREAD_MULTIPLIER = 1.18;
+const FOX_MIN_MIDDAY_SPREAD_EUR = 0.06;
 const FOX_MESSAGES = {
   ERROR_MESSAGES: {
     missingTimeZone:
@@ -548,7 +549,9 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
   );
   const middayTopUpScheduled = Boolean(middayWindow &&
     eveningAveragePrice >=
-      middayWindow.averagePrice * FOX_MIDDAY_SPREAD_MULTIPLIER);
+      middayWindow.averagePrice * FOX_MIDDAY_SPREAD_MULTIPLIER &&
+    eveningAveragePrice - middayWindow.averagePrice >=
+      FOX_MIN_MIDDAY_SPREAD_EUR);
   const hasFullMiddayCharge = middayTopUpScheduled || isBatteryAlreadyFull;
   const weekday = Number(Utilities.formatDate(targetDate, timeZone, 'u'));
   const isWeekend = weekday === 6 || weekday === 7;

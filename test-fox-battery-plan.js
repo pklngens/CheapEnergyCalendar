@@ -219,9 +219,19 @@ test('a full battery in the tomorrow plan does not count as a full midday charge
   assert.ok(plan.intervals.every(interval => interval.workMode !== 'ForceCharge'));
 });
 
+test('percentage spread passes but the minimum absolute spread rejects a top-up', () => {
+  const prices = createPrices(weekday, { midday: 0.20, evening: 0.25 });
+  const plan = createPlan(createScriptContext(), prices, 84.99);
+
+  assert.equal(plan.middayTopUpScheduled, false);
+  assert.notEqual(plan.middayWindow, null);
+  assert.ok(plan.intervals.slice(40, 60).every(interval =>
+    interval.workMode !== 'ForceCharge'));
+});
+
 test('a profitable top-up still schedules only its actual charging intervals', () => {
   const context = createScriptContext();
-  const prices = createPrices(weekday, { midday: 0.20, evening: 0.25 });
+  const prices = createPrices(weekday, { midday: 0.20, evening: 0.27 });
   const middayPlan = createPlan(context, prices, 84.99);
   const tomorrowPlan = createPlan(context, prices, 100, weekday, false);
 
