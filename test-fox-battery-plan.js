@@ -239,7 +239,7 @@ test('a profitable top-up still schedules only its actual charging intervals', (
   assert.deepEqual(
     Array.from(tomorrowPlan.intervals.filter(interval => interval.workMode === 'ForceCharge'),
       interval => interval.clockIndex),
-    [40, 41, 42, 43, 44, 45]
+    [40, 41, 42, 43, 44, 45, 46]
   );
 });
 
