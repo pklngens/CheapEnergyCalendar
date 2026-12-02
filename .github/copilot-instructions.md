@@ -42,6 +42,14 @@ tests with `& 'C:\Program Files\nodejs\node.exe' --test test-fox-battery-plan.js
 - The code uses Google Apps Script services (`UrlFetchApp`, `CalendarApp`,
   `ScriptApp`, and `Logger`) directly; the script is not structured as a
   Node.js module.
+- When changing battery planning behavior or tuning constants, update or add
+  focused offline tests for the affected threshold boundaries and safety
+  guards, including cases where an invalid or oversized plan must not be
+  written. Keep test fixtures and expected intervals aligned with the final
+  constants, using named values instead of unexplained numeric literals.
+- After planner changes, cross-check `FoxBatteryManager.gs`,
+  `test-fox-battery-plan.js`, and the matching README behavior descriptions and
+  constants summary against the final implementation.
 - Preserve the validation-before-calendar-mutation flow. Reject missing,
   malformed, non-finite, or discontinuous API data, and require exactly four
   quarter-hour prices per hour before deleting or creating events.
