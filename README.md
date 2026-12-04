@@ -136,7 +136,7 @@ flowchart TD
     L -- No --> N[Do not schedule midday top-up]
     J -- No --> O[Do not schedule midday top-up]
 
-    P[For each non-charging interval, compare price<br/>with its applicable computed discharge threshold<br/>Weekday morning without top-up: max(base, 80% of 17:00-20:00 average)] --> Q{Price meets threshold?}
+    P["For each non-charging interval, compare price<br/>with its applicable computed discharge threshold<br/>Weekday morning without top-up uses max of base and 80% of 17:00-20:00 average"] --> Q{Price meets threshold?}
     Q -- Yes --> R[SelfUse]
     Q -- No --> S[Backup]
     R --> T[Apply 15-minute anti-chatter filter]
