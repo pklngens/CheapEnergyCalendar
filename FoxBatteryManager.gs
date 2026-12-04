@@ -566,7 +566,7 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
   const baseMorningThreshold =
     getFoxDischargeThreshold(overnightWindow.averagePrice, morningMultiplier);
   const morningDischargeThreshold = !isWeekend && !hasFullMiddayCharge
-    ? Math.max(baseMorningThreshold, eveningAveragePrice * 0.75)
+    ? Math.max(baseMorningThreshold, eveningAveragePrice * 0.80)
     : baseMorningThreshold;
   const middayDischargeThreshold = middayWindow
     ? getFoxDischargeThreshold(

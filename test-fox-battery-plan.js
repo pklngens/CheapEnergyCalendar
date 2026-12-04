@@ -209,12 +209,12 @@ test('below the SoC limit an unprofitable midday top-up keeps the stricter thres
   assert.ok(plan.intervals.every(interval => interval.workMode !== 'ForceCharge'));
 });
 
-test('weekday morning fallback uses 75% of the evening average without a top-up', () => {
+test('weekday morning fallback uses 80% of the evening average without a top-up', () => {
   const prices = createPrices(weekday, { overnight: 0.10, midday: 0.60, evening: 0.50 });
   const plan = createPlan(createScriptContext(), prices, 50);
 
   assert.equal(plan.middayTopUpScheduled, false);
-  assertPrice(plan.minDischargePrice, 0.375);
+  assertPrice(plan.minDischargePrice, 0.4);
 });
 
 test('a full battery in the tomorrow plan does not count as a full midday charge', () => {

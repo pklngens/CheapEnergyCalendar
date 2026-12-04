@@ -77,7 +77,7 @@ The manager:
   | Time | Condition | Threshold |
   | --- | --- | --- |
   | Before 17:00 on weekdays | Midday top-up scheduled, or SoC at least 85% during the 10:15 re-evaluation | Base threshold using the overnight reference and 1.20 multiplier |
-  | Before 17:00 on weekdays | No midday top-up scheduled, except when SoC is at least 85% during the 10:15 re-evaluation | Higher of the base threshold using the overnight reference and 1.28 multiplier, or 75% of the 17:00 to 20:00 average price |
+  | Before 17:00 on weekdays | No midday top-up scheduled, except when SoC is at least 85% during the 10:15 re-evaluation | Higher of the base threshold using the overnight reference and 1.28 multiplier, or 80% of the 17:00 to 20:00 average price |
   | Before 16:00 on weekends | Weekend | Base threshold using the overnight reference and 1.28 multiplier |
   | From the evening start (17:00 weekdays, 16:00 weekends) | Midday top-up scheduled | Higher of the base threshold using the top-up reference and 1.20 multiplier, or 85% of the 17:00 to 20:00 average price |
   | From the evening start (17:00 weekdays, 16:00 weekends) | SoC at least 85% during the 10:15 re-evaluation | Higher of 0 EUR/kWh or 85% of the 17:00 to 20:00 average price |
@@ -136,7 +136,7 @@ flowchart TD
     L -- No --> N[Do not schedule midday top-up]
     J -- No --> O[Do not schedule midday top-up]
 
-    P[For each non-charging interval, compare price<br/>with its applicable computed discharge threshold] --> Q{Price meets threshold?}
+    P[For each non-charging interval, compare price<br/>with its applicable computed discharge threshold<br/>Weekday morning without top-up: max(base, 80% of 17:00-20:00 average)] --> Q{Price meets threshold?}
     Q -- Yes --> R[SelfUse]
     Q -- No --> S[Backup]
     R --> T[Apply 15-minute anti-chatter filter]
@@ -220,7 +220,8 @@ Battery constants, including the 23:00 trigger hour, 15-minute interval,
 `FOX_NEGATIVE_PRICE_CHARGE_THRESHOLD_EUR` (default `0` EUR/kWh), 90% charge
 efficiency, 85% SoC skip threshold, 1.20 discharge multiplier,
 0.06 EUR/kWh minimum discharge spread, 1.28 weekend morning multiplier,
-1.28 weekday morning multiplier when no midday top-up is scheduled,
+1.28 weekday morning multiplier and 80% evening benchmark fallback when no
+midday top-up is scheduled,
 17:00 weekday and 16:00 weekend evening starts,
 17:00 to 20:00 evening benchmark (`FOX_EVENING_BENCHMARK_START_HOUR` and
 `FOX_EVENING_BENCHMARK_END_HOUR`), seven-quarter midday top-up duration, and
