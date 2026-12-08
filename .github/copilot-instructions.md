@@ -60,6 +60,14 @@ tests with `& 'C:\Program Files\nodejs\node.exe' --test test-fox-battery-plan.js
   Use the configurable 17:00–22:00 evening benchmark defined by
   `FOX_EVENING_BENCHMARK_START_HOUR` and `FOX_EVENING_BENCHMARK_END_HOUR` for
   midday top-up eligibility and discharge threshold floors.
+  For discharge thresholds before the evening start, use the lower 1.22
+  multiplier and 0.05 EUR/kWh minimum spread only when a midday top-up is
+  actually scheduled; otherwise use the strict 1.40 multiplier and 0.08
+  EUR/kWh spread. Preserve the weekday 80%-of-evening-average floor when no
+  top-up is scheduled. For evening discharge, set the base threshold to
+  `referencePrice / 0.85 + 0.035`, using the midday window average only when
+  its top-up is scheduled and the overnight window average otherwise; retain
+  the 85%-of-evening-average threshold floor.
   It calculates the full-charge quarter count from the required
   `FOX_BATTERY_CAPACITY_WH`, configured `FOX_FD_POWER_W`, 90% charge efficiency,
   and 15-minute interval duration. Calculate active `requiredQuarters` directly

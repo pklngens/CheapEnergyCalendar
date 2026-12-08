@@ -69,21 +69,25 @@ The manager:
   (`FOX_SKIP_CHARGING_SOC`); the 10:15 re-evaluation does not schedule past
   intervals;
 - uses all-in consumer prices, adding the optional supplier fee and VAT to the
-  wholesale price and energy tax. The base discharge threshold is the higher
-  of the non-negative reference price multiplied by its multiplier and that
-  reference price plus 0.08 EUR/kWh;
+  wholesale price and energy tax. Before the evening start, a scheduled midday
+  top-up uses a lower morning threshold: the higher of 1.22 times the
+  non-negative overnight reference or that reference plus 0.05 EUR/kWh. Without
+  a scheduled top-up, the morning threshold uses the higher of 1.40 times the
+  non-negative overnight reference or that reference plus 0.08 EUR/kWh;
 - applies these thresholds to non-charging intervals:
 
   | Time | Condition | Threshold |
   | --- | --- | --- |
-  | Before 17:00 on weekdays | Midday top-up scheduled | Base threshold using the overnight reference and 1.35 multiplier |
+  | Before the evening start (17:00 weekdays, 16:00 weekends) | Midday top-up scheduled | Higher of 1.22 times the non-negative overnight reference or that reference plus 0.05 EUR/kWh |
   | Before 17:00 on weekdays | No midday top-up scheduled, including when SoC is at least 85% during the 10:15 re-evaluation | Higher of the base threshold using the overnight reference and 1.40 multiplier, or 80% of the 17:00 to 20:00 average price |
-  | Before 16:00 on weekends | Weekend | Base threshold using the overnight reference and 1.28 multiplier |
-  | From the evening start (17:00 weekdays, 16:00 weekends) | Midday top-up scheduled | Higher of the base threshold using the top-up reference and 1.35 multiplier, or 85% of the 17:00 to 20:00 average price |
-  | From the evening start (17:00 weekdays, 16:00 weekends) | No midday top-up scheduled, including when SoC is at least 85% during the 10:15 re-evaluation | Higher of the base threshold using the overnight reference and 1.35 multiplier, or 85% of the 17:00 to 20:00 average price |
+  | Before 16:00 on weekends | No midday top-up scheduled | Higher of 1.40 times the non-negative overnight reference or that reference plus 0.08 EUR/kWh |
+  | From the evening start (17:00 weekdays, 16:00 weekends) | Midday top-up scheduled | Higher of the midday reference price divided by 0.85 plus 0.035 EUR/kWh, or 85% of the 17:00 to 20:00 average price |
+  | From the evening start (17:00 weekdays, 16:00 weekends) | No midday top-up scheduled, including when SoC is at least 85% during the 10:15 re-evaluation | Higher of the overnight reference price divided by 0.85 plus 0.035 EUR/kWh, or 85% of the 17:00 to 20:00 average price |
 
   At or above the applicable threshold, the mode is **SelfUse**; below it,
   the mode is **Backup**. Scheduled charging intervals remain **ForceCharge**.
+  The evening reference is the midday window average only when that top-up is
+  actually scheduled; otherwise it is the overnight window average.
 - smooths isolated single-quarter mode changes: **SelfUse** between
   **Backup** intervals becomes **Backup**, and **Backup** between contiguous
   **SelfUse** intervals becomes **SelfUse**. This smoothing does not change
@@ -135,7 +139,7 @@ flowchart TD
     L -- No --> N[Do not schedule midday top-up]
     J -- No --> O[Do not schedule midday top-up]
 
-    P["For each non-charging interval, compare price<br/>with its applicable computed discharge threshold<br/>Weekday morning without top-up uses max of base and 80% of 17:00-20:00 average"] --> Q{Price meets threshold?}
+    P["For each non-charging interval, compare price<br/>with its applicable computed discharge threshold<br/>Scheduled midday top-up lowers the daytime threshold; evening threshold uses break-even cost"] --> Q{Price meets threshold?}
     Q -- Yes --> R[SelfUse]
     Q -- No --> S[Backup]
     R --> T[Apply 15-minute anti-chatter filter]
@@ -217,10 +221,11 @@ selection are at the top of `CheapEnergyCalendar.gs`.
 
 Battery constants, including the 23:00 trigger hour, 15-minute interval,
 `FOX_NEGATIVE_PRICE_CHARGE_THRESHOLD_EUR` (default `0` EUR/kWh), 90% charge
-efficiency, 85% SoC skip threshold, 1.35 discharge multiplier,
-0.08 EUR/kWh minimum discharge spread, 1.28 weekend morning multiplier,
-1.40 weekday morning multiplier and 80% evening benchmark fallback when no
-midday top-up is scheduled,
+efficiency, 85% SoC skip threshold, 1.22 midday-top-up morning multiplier and
+0.05 EUR/kWh top-up morning spread, 1.40 no-top-up morning multiplier and
+0.08 EUR/kWh spread, the 0.85 evening round-trip efficiency assumption and
+0.035 EUR/kWh minimum evening profit, and the 80% weekday morning evening-price
+floor when no midday top-up is scheduled,
 17:00 weekday and 16:00 weekend evening starts,
 17:00 to 20:00 evening benchmark (`FOX_EVENING_BENCHMARK_START_HOUR` and
 `FOX_EVENING_BENCHMARK_END_HOUR`), seven-quarter midday top-up duration, and

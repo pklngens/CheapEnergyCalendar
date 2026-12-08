@@ -13,6 +13,10 @@ const FOX_DISCHARGE_PRICE_MULTIPLIER = 1.35;
 const FOX_MIN_DISCHARGE_SPREAD_EUR = 0.08;
 const FOX_WEEKEND_MORNING_MULTIPLIER = 1.28;
 const FOX_WEEKDAY_NO_MIDDAY_MORNING_MULTIPLIER = 1.40;
+const FOX_MIDDAY_TOPUP_MORNING_MULTIPLIER = 1.22;
+const FOX_MIN_MIDDAY_TOPUP_MORNING_SPREAD_EUR = 0.05;
+const FOX_EVENING_ROUND_TRIP_EFFICIENCY = 0.85;
+const FOX_MIN_EVENING_PROFIT_EUR = 0.035;
 const FOX_WEEKDAY_EVENING_START_HOUR = 17;
 const FOX_WEEKEND_EVENING_START_HOUR = 16;
 const FOX_EVENING_BENCHMARK_START_HOUR = 17;
@@ -557,29 +561,26 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
   const eveningStartHour = isWeekend
     ? FOX_WEEKEND_EVENING_START_HOUR
     : FOX_WEEKDAY_EVENING_START_HOUR;
-  const morningMultiplier = isWeekend
-    ? FOX_WEEKEND_MORNING_MULTIPLIER
-    : hasFullMiddayCharge
-      ? FOX_DISCHARGE_PRICE_MULTIPLIER
-      : FOX_WEEKDAY_NO_MIDDAY_MORNING_MULTIPLIER;
-  const baseMorningThreshold =
-    getFoxDischargeThreshold(overnightWindow.averagePrice, morningMultiplier);
+  const morningEffectiveRef = Math.max(overnightWindow.averagePrice, 0);
+  const morningMultiplier = hasFullMiddayCharge
+    ? FOX_MIDDAY_TOPUP_MORNING_MULTIPLIER
+    : FOX_WEEKDAY_NO_MIDDAY_MORNING_MULTIPLIER;
+  const morningMinimumSpread = hasFullMiddayCharge
+    ? FOX_MIN_MIDDAY_TOPUP_MORNING_SPREAD_EUR
+    : FOX_MIN_DISCHARGE_SPREAD_EUR;
+  const baseMorningThreshold = Math.max(
+    morningEffectiveRef * morningMultiplier,
+    morningEffectiveRef + morningMinimumSpread
+  );
   const morningDischargeThreshold = !isWeekend && !hasFullMiddayCharge
     ? Math.max(baseMorningThreshold, eveningAveragePrice * 0.80)
     : baseMorningThreshold;
-  const middayDischargeThreshold = middayWindow
-    ? getFoxDischargeThreshold(
-      middayWindow.averagePrice,
-      FOX_DISCHARGE_PRICE_MULTIPLIER
-    )
-    : null;
-  // An already-full battery has no midday reference; use a zero-price base.
-  const baseEveningThreshold = hasFullMiddayCharge
-    ? (middayDischargeThreshold === null ? 0 : middayDischargeThreshold)
-    : getFoxDischargeThreshold(
-      overnightWindow.averagePrice,
-      FOX_DISCHARGE_PRICE_MULTIPLIER
-    );
+  const eveningReferencePrice = hasFullMiddayCharge
+    ? middayWindow.averagePrice
+    : overnightWindow.averagePrice;
+  const baseEveningThreshold =
+    eveningReferencePrice / FOX_EVENING_ROUND_TRIP_EFFICIENCY +
+    FOX_MIN_EVENING_PROFIT_EUR;
   const eveningDischargeThreshold = Math.max(
     baseEveningThreshold,
     eveningAveragePrice * 0.85
