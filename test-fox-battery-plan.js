@@ -191,12 +191,6 @@ test('negative wholesale price with non-negative all-in price does not force cha
   assert.notEqual(plan.intervals[62].workMode, 'ForceCharge');
 });
 
-test('negative discharge references have a minimum threshold of 0.08 EUR/kWh', () => {
-  const context = createScriptContext();
-
-  assertPrice(context.getFoxDischargeThreshold(-0.20, 1.35), 0.08);
-});
-
 test('a scheduled midday top-up lowers the morning threshold using its 0.05 EUR/kWh spread', () => {
   const prices = createPrices(weekday, { overnight: 0.10, midday: 0.20, evening: 0.27 });
   const plan = createPlan(createScriptContext(), prices, 84.99);
@@ -277,8 +271,29 @@ test('a profitable top-up still schedules only its actual charging intervals', (
   assert.deepEqual(
     Array.from(tomorrowPlan.intervals.filter(interval => interval.workMode === 'ForceCharge'),
       interval => interval.clockIndex),
-    [40, 41, 42, 43, 44, 45, 46]
+    [40, 41, 42, 43, 44]
   );
+});
+
+test('overnight midday top-up estimate scales to 60% of the full-charge window', () => {
+  const context = createScriptContext();
+  const prices = createPrices(weekday, { midday: 0.10, evening: 0.30 });
+  const configurations = [
+    { batteryCapacityWh: 2400, forcePowerWatts: 1200, expectedTopUpQuarters: 5 },
+    { batteryCapacityWh: 5120, forcePowerWatts: 2000, expectedTopUpQuarters: 7 },
+    { batteryCapacityWh: 1, forcePowerWatts: 1200, expectedTopUpQuarters: 1 }
+  ];
+
+  configurations.forEach(configuration => {
+    const { expectedTopUpQuarters, ...options } = configuration;
+    const plan = createPlan(context, prices, 85, weekday, false, options);
+    const forceChargeQuarters = plan.intervals.filter(
+      interval => interval.workMode === 'ForceCharge'
+    );
+
+    assert.equal(plan.middayTopUpScheduled, true);
+    assert.equal(forceChargeQuarters.length, expectedTopUpQuarters);
+  });
 });
 
 test('the evening benchmark floor remains active above break-even cost', () => {
@@ -287,6 +302,14 @@ test('the evening benchmark floor remains active above break-even cost', () => {
 
   assert.equal(plan.middayTopUpScheduled, true);
   assertPrice(plan.eveningDischargePrice, 0.50 * 0.85);
+});
+
+test('negative evening references keep the minimum positive profit threshold', () => {
+  const prices = createPrices(weekend, { overnight: -0.20, evening: -0.10 });
+  const plan = createPlan(createScriptContext(), prices, 85, weekend);
+
+  assert.equal(plan.middayTopUpScheduled, false);
+  assertPrice(plan.eveningDischargePrice, 0.035);
 });
 
 test('a full battery without a top-up uses the strict weekend morning threshold', () => {

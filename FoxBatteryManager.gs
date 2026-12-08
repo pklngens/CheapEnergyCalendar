@@ -9,9 +9,7 @@ const FOX_NEGATIVE_PRICE_CHARGE_THRESHOLD_EUR = 0;
 const FOX_CHARGE_EFFICIENCY = 0.90;
 const FOX_DEFAULT_MIN_SOC_ON_GRID = 10;
 const FOX_SKIP_CHARGING_SOC = 85;
-const FOX_DISCHARGE_PRICE_MULTIPLIER = 1.35;
 const FOX_MIN_DISCHARGE_SPREAD_EUR = 0.08;
-const FOX_WEEKEND_MORNING_MULTIPLIER = 1.28;
 const FOX_WEEKDAY_NO_MIDDAY_MORNING_MULTIPLIER = 1.40;
 const FOX_MIDDAY_TOPUP_MORNING_MULTIPLIER = 1.22;
 const FOX_MIN_MIDDAY_TOPUP_MORNING_SPREAD_EUR = 0.05;
@@ -21,7 +19,6 @@ const FOX_WEEKDAY_EVENING_START_HOUR = 17;
 const FOX_WEEKEND_EVENING_START_HOUR = 16;
 const FOX_EVENING_BENCHMARK_START_HOUR = 17;
 const FOX_EVENING_BENCHMARK_END_HOUR = 20;
-const FOX_MIDDAY_TOPUP_QUARTERS = 7;
 const FOX_MIDDAY_SPREAD_MULTIPLIER = 1.18;
 const FOX_MIN_MIDDAY_SPREAD_EUR = 0.06;
 const FOX_MESSAGES = {
@@ -490,13 +487,6 @@ function getFoxAveragePriceInHours(prices, timeZone, startHour, endHour) {
     matchingPrices.length;
 }
 
-function getFoxDischargeThreshold(referencePrice, multiplier) {
-  const effectiveRef = Math.max(referencePrice, 0);
-  const threshold = effectiveRef * multiplier;
-  const minimumThreshold = effectiveRef + FOX_MIN_DISCHARGE_SPREAD_EUR;
-  return Math.max(threshold, minimumThreshold);
-}
-
 function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options) {
   const planOptions = options || {};
   const middayOnly = planOptions.middayOnly === true;
@@ -532,7 +522,9 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
     0,
     7
   );
-  const middayQuarterCount = middayOnly ? requiredQuarters : FOX_MIDDAY_TOPUP_QUARTERS;
+  const middayQuarterCount = middayOnly
+    ? requiredQuarters
+    : Math.max(1, Math.ceil(fullChargeQuarters * 0.6));
   const middayWindow = middayQuarterCount > 0
     ? findCheapestPriceWindow(
       prices,
@@ -578,8 +570,9 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
   const eveningReferencePrice = hasFullMiddayCharge
     ? middayWindow.averagePrice
     : overnightWindow.averagePrice;
+  const effectiveEveningRef = Math.max(eveningReferencePrice, 0);
   const baseEveningThreshold =
-    eveningReferencePrice / FOX_EVENING_ROUND_TRIP_EFFICIENCY +
+    effectiveEveningRef / FOX_EVENING_ROUND_TRIP_EFFICIENCY +
     FOX_MIN_EVENING_PROFIT_EUR;
   const eveningDischargeThreshold = Math.max(
     baseEveningThreshold,

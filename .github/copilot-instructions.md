@@ -65,9 +65,11 @@ tests with `& 'C:\Program Files\nodejs\node.exe' --test test-fox-battery-plan.js
   actually scheduled; otherwise use the strict 1.40 multiplier and 0.08
   EUR/kWh spread. Preserve the weekday 80%-of-evening-average floor when no
   top-up is scheduled. For evening discharge, set the base threshold to
-  `referencePrice / 0.85 + 0.035`, using the midday window average only when
-  its top-up is scheduled and the overnight window average otherwise; retain
-  the 85%-of-evening-average threshold floor.
+  `Math.max(referencePrice, 0) / 0.85 + 0.035`, using the midday window average
+  only when its top-up is scheduled and the overnight window average otherwise;
+  retain the 85%-of-evening-average threshold floor. For the 23:00 plan, size
+  the midday top-up as `Math.max(1, Math.ceil(fullChargeQuarters * 0.6))`;
+  the 10:15 re-evaluation continues to use `requiredQuarters`.
   It calculates the full-charge quarter count from the required
   `FOX_BATTERY_CAPACITY_WH`, configured `FOX_FD_POWER_W`, 90% charge efficiency,
   and 15-minute interval duration. Calculate active `requiredQuarters` directly

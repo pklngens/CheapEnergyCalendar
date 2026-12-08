@@ -57,10 +57,12 @@ The manager:
 - uses a hypothetical cheapest full-charge-length overnight window as the
   discharge reference when SoC is at least 85%, even though it skips the
   primary charge;
-- looks for a seven-quarter (105-minute) top-up in the cheapest window from 10:00
-  to 15:00, and schedules it only when the average price from 17:00 to 20:00 is
-  at least 1.18 times the candidate top-up window's average price and the
-  absolute spread is at least 0.06 EUR/kWh;
+- estimates the 23:00 plan's midday top-up as 60% of the full-charge quarter
+  count, rounded up with a minimum of one quarter; the 10:15 re-evaluation uses
+  the remaining required charging quarters instead. Either top-up is scheduled
+  only when the average price from 17:00 to 20:00 is at least 1.18 times the
+  candidate window's average price and the absolute spread is at least
+  0.06 EUR/kWh;
 - sets **ForceCharge** for each scheduled charging window;
 - also sets **ForceCharge** for any remaining interval whose all-in consumer
   price is below `FOX_NEGATIVE_PRICE_CHARGE_THRESHOLD_EUR` (default `0`
@@ -81,8 +83,8 @@ The manager:
   | Before the evening start (17:00 weekdays, 16:00 weekends) | Midday top-up scheduled | Higher of 1.22 times the non-negative overnight reference or that reference plus 0.05 EUR/kWh |
   | Before 17:00 on weekdays | No midday top-up scheduled, including when SoC is at least 85% during the 10:15 re-evaluation | Higher of the base threshold using the overnight reference and 1.40 multiplier, or 80% of the 17:00 to 20:00 average price |
   | Before 16:00 on weekends | No midday top-up scheduled | Higher of 1.40 times the non-negative overnight reference or that reference plus 0.08 EUR/kWh |
-  | From the evening start (17:00 weekdays, 16:00 weekends) | Midday top-up scheduled | Higher of the midday reference price divided by 0.85 plus 0.035 EUR/kWh, or 85% of the 17:00 to 20:00 average price |
-  | From the evening start (17:00 weekdays, 16:00 weekends) | No midday top-up scheduled, including when SoC is at least 85% during the 10:15 re-evaluation | Higher of the overnight reference price divided by 0.85 plus 0.035 EUR/kWh, or 85% of the 17:00 to 20:00 average price |
+  | From the evening start (17:00 weekdays, 16:00 weekends) | Midday top-up scheduled | Higher of the non-negative midday reference price divided by 0.85 plus 0.035 EUR/kWh, or 85% of the 17:00 to 20:00 average price |
+  | From the evening start (17:00 weekdays, 16:00 weekends) | No midday top-up scheduled, including when SoC is at least 85% during the 10:15 re-evaluation | Higher of the non-negative overnight reference price divided by 0.85 plus 0.035 EUR/kWh, or 85% of the 17:00 to 20:00 average price |
 
   At or above the applicable threshold, the mode is **SelfUse**; below it,
   the mode is **Backup**. Scheduled charging intervals remain **ForceCharge**.
@@ -103,11 +105,11 @@ while older Fox ESS inverters may be limited to 8 or 10 groups. Run
 `test-foxess-scheduler-get.ps1` to check the value reported by your specific
 inverter.
 
-The fixed seven-quarter top-up in the 23:00 plan is evaluated independently of
-the 85% primary-charge skip. The 10:15 re-evaluation instead uses live SoC and
-may calculate zero required quarters. At or above 85%, it does not schedule a
-midday top-up; the stricter no-top-up discharge thresholds still apply, and the
-log reports the top-up as not scheduled.
+The estimated 60%-of-full-charge top-up in the 23:00 plan is evaluated
+independently of the 85% primary-charge skip. The 10:15 re-evaluation instead
+uses live SoC and may calculate zero required quarters. At or above 85%, it
+does not schedule a midday top-up; the stricter no-top-up discharge thresholds
+still apply, and the log reports the top-up as not scheduled.
 An additional trigger runs around 10:15, reads live SoC, and re-evaluates
 today's cheapest qualifying charge window from 10:30 to 15:00. It updates the
 schedule for the rest of the day. Elapsed intervals before 10:15 are collapsed
@@ -126,10 +128,10 @@ flowchart TD
     A[23:00 daily plan] --> B{SoC >= 85%?}
     B -- Yes --> C[Skip primary overnight charge<br/>Use hypothetical overnight reference]
     B -- No --> D[Plan required overnight charge<br/>in cheapest 00:00-07:00 window]
-    C --> E[Evaluate fixed 7-quarter midday top-up]
+    C --> E[Estimate midday top-up at 60% of full-charge quarters]
     D --> E
     E --> F{Both midday price checks pass?}
-    F -- Yes --> G[Schedule 7 midday ForceCharge quarters]
+    F -- Yes --> G[Schedule estimated midday ForceCharge quarters]
     F -- No --> H[Do not schedule midday top-up]
 
     I[10:15 re-evaluation reads live SoC] --> J{Charge quarters remain<br/>and SoC is below 85%?}
@@ -228,7 +230,8 @@ efficiency, 85% SoC skip threshold, 1.22 midday-top-up morning multiplier and
 floor when no midday top-up is scheduled,
 17:00 weekday and 16:00 weekend evening starts,
 17:00 to 20:00 evening benchmark (`FOX_EVENING_BENCHMARK_START_HOUR` and
-`FOX_EVENING_BENCHMARK_END_HOUR`), seven-quarter midday top-up duration, and
+`FOX_EVENING_BENCHMARK_END_HOUR`), 60% full-charge quarter estimate and
+one-quarter minimum midday top-up, and
 1.18 midday spread multiplier and 0.06 EUR/kWh minimum midday spread, are at
 the top of `FoxBatteryManager.gs`. Put
 supplier-specific taxes, fees, and VAT in the optional Script Properties rather
