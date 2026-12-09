@@ -74,7 +74,7 @@ for (const soc of [85, 100]) {
   test(`weekday midday SoC ${soc}% uses no-top-up thresholds without a top-up`, () => {
     const plan = createPlan(createScriptContext(), createPrices(weekday), soc);
 
-    assertPrice(plan.minDischargePrice, 0.35);
+    assertPrice(plan.minDischargePrice, 0.325);
     assertPrice(plan.eveningDischargePrice, 0.25 / 0.85 + 0.035);
     assert.equal(plan.requiredQuarters, 0);
     assert.equal(plan.middayWindow, null);
@@ -191,12 +191,12 @@ test('negative wholesale price with non-negative all-in price does not force cha
   assert.notEqual(plan.intervals[62].workMode, 'ForceCharge');
 });
 
-test('a scheduled midday top-up lowers the morning threshold using its 0.05 EUR/kWh spread', () => {
+test('a scheduled midday top-up lowers the morning threshold using inverter losses and battery wear', () => {
   const prices = createPrices(weekday, { overnight: 0.10, midday: 0.20, evening: 0.27 });
   const plan = createPlan(createScriptContext(), prices, 84.99);
 
   assert.equal(plan.middayTopUpScheduled, true);
-  assertPrice(plan.minDischargePrice, 0.15);
+  assertPrice(plan.minDischargePrice, 0.148);
 });
 
 test('no midday top-up keeps the strict morning multiplier and spread', () => {
@@ -204,7 +204,7 @@ test('no midday top-up keeps the strict morning multiplier and spread', () => {
   const plan = createPlan(createScriptContext(), prices, 50);
 
   assert.equal(plan.middayTopUpScheduled, false);
-  assertPrice(plan.minDischargePrice, 0.18);
+  assertPrice(plan.minDischargePrice, 0.148);
 });
 
 test('below the SoC limit an unprofitable midday top-up keeps the stricter thresholds', () => {
@@ -213,7 +213,7 @@ test('below the SoC limit an unprofitable midday top-up keeps the stricter thres
 
   assert.equal(plan.middayTopUpScheduled, false);
   assert.notEqual(plan.middayWindow, null);
-  assertPrice(plan.minDischargePrice, 0.35);
+  assertPrice(plan.minDischargePrice, 0.325);
   assertPrice(plan.eveningDischargePrice, 0.25 / 0.85 + 0.035);
   assert.ok(plan.intervals.every(interval => interval.workMode !== 'ForceCharge'));
 });
@@ -231,7 +231,7 @@ test('a full battery in the tomorrow plan does not count as a full midday charge
   const plan = createPlan(createScriptContext(), prices, 100, weekday, false);
 
   assert.equal(plan.middayTopUpScheduled, false);
-  assertPrice(plan.minDischargePrice, 0.35);
+  assertPrice(plan.minDischargePrice, 0.325);
   assertPrice(plan.eveningDischargePrice, 0.25 / 0.85 + 0.035);
   assert.ok(plan.intervals.every(interval => interval.workMode !== 'ForceCharge'));
 });
@@ -257,7 +257,7 @@ test('a profitable top-up still schedules only its actual charging intervals', (
   const tomorrowPlan = createPlan(context, prices, 100, weekday, false);
 
   assert.equal(middayPlan.middayTopUpScheduled, true);
-  assertPrice(middayPlan.minDischargePrice, 0.15);
+  assertPrice(middayPlan.minDischargePrice, 0.148);
   assert.equal(middayPlan.requiredQuarters, 2);
   assert.deepEqual(
     Array.from(middayPlan.intervals.filter(interval => interval.workMode === 'ForceCharge'),
@@ -315,7 +315,7 @@ test('negative evening references keep the minimum positive profit threshold', (
 test('a full battery without a top-up uses the strict weekend morning threshold', () => {
   const plan = createPlan(createScriptContext(), createPrices(weekend), 85, weekend);
 
-  assertPrice(plan.minDischargePrice, 0.35);
+  assertPrice(plan.minDischargePrice, 0.325);
   assertPrice(plan.eveningDischargePrice, 0.25 / 0.85 + 0.035);
   assert.equal(plan.eveningStartHour, 16);
 });
@@ -462,7 +462,7 @@ test('the schedule log still says no top-up is scheduled for a full battery', ()
   assert.equal(logs.length, 1);
   assert.ok(logs[0].includes(`/${reportedMaxGroupCount} group(s)`));
   assert.equal(writes[0].groups[0].extraParam.minSocOnGrid, 10);
-  assert.match(logs[0], /morning discharge threshold 0\.3500 EUR\/kWh/);
+  assert.match(logs[0], /morning discharge threshold 0\.3250 EUR\/kWh/);
   assert.match(logs[0], /after-17:00 threshold 0\.3291 EUR\/kWh/);
   assert.match(logs[0], /midday top-up not scheduled\.$/);
 

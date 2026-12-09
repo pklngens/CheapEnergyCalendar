@@ -9,12 +9,13 @@ const FOX_NEGATIVE_PRICE_CHARGE_THRESHOLD_EUR = 0;
 const FOX_CHARGE_EFFICIENCY = 0.90;
 const FOX_DEFAULT_MIN_SOC_ON_GRID = 10;
 const FOX_SKIP_CHARGING_SOC = 85;
-const FOX_MIN_DISCHARGE_SPREAD_EUR = 0.08;
-const FOX_WEEKDAY_NO_MIDDAY_MORNING_MULTIPLIER = 1.40;
-const FOX_MIDDAY_TOPUP_MORNING_MULTIPLIER = 1.22;
-const FOX_MIN_MIDDAY_TOPUP_MORNING_SPREAD_EUR = 0.05;
+const FOX_BATTERY_DEGRADATION_EUR_KWH = 0.03;
+const FOX_MIN_DISCHARGE_SPREAD_EUR = 0.005;
+const FOX_WEEKDAY_NO_MIDDAY_MORNING_MULTIPLIER = 1.18;
+const FOX_MIDDAY_TOPUP_MORNING_MULTIPLIER = 1.18;
+const FOX_MIN_MIDDAY_TOPUP_MORNING_SPREAD_EUR = 0.005;
 const FOX_EVENING_ROUND_TRIP_EFFICIENCY = 0.85;
-const FOX_MIN_EVENING_PROFIT_EUR = 0.035;
+const FOX_MIN_EVENING_PROFIT_EUR = 0.005;
 const FOX_WEEKDAY_EVENING_START_HOUR = 17;
 const FOX_WEEKEND_EVENING_START_HOUR = 16;
 const FOX_EVENING_BENCHMARK_START_HOUR = 17;
@@ -560,10 +561,11 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
   const morningMinimumSpread = hasFullMiddayCharge
     ? FOX_MIN_MIDDAY_TOPUP_MORNING_SPREAD_EUR
     : FOX_MIN_DISCHARGE_SPREAD_EUR;
+  // Recover inverter losses, add battery wear, and retain the minimum spread.
   const baseMorningThreshold = Math.max(
     morningEffectiveRef * morningMultiplier,
     morningEffectiveRef + morningMinimumSpread
-  );
+  ) + FOX_BATTERY_DEGRADATION_EUR_KWH;
   const morningDischargeThreshold = !isWeekend && !hasFullMiddayCharge
     ? Math.max(baseMorningThreshold, eveningAveragePrice * 0.80)
     : baseMorningThreshold;
@@ -571,8 +573,10 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
     ? middayWindow.averagePrice
     : overnightWindow.averagePrice;
   const effectiveEveningRef = Math.max(eveningReferencePrice, 0);
+  // Cover round-trip inverter losses, battery wear, and minimum net profit.
   const baseEveningThreshold =
     effectiveEveningRef / FOX_EVENING_ROUND_TRIP_EFFICIENCY +
+    FOX_BATTERY_DEGRADATION_EUR_KWH +
     FOX_MIN_EVENING_PROFIT_EUR;
   const eveningDischargeThreshold = Math.max(
     baseEveningThreshold,

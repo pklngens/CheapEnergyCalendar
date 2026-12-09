@@ -71,20 +71,20 @@ The manager:
   (`FOX_SKIP_CHARGING_SOC`); the 10:15 re-evaluation does not schedule past
   intervals;
 - uses all-in consumer prices, adding the optional supplier fee and VAT to the
-  wholesale price and energy tax. Before the evening start, a scheduled midday
-  top-up uses a lower morning threshold: the higher of 1.22 times the
-  non-negative overnight reference or that reference plus 0.05 EUR/kWh. Without
-  a scheduled top-up, the morning threshold uses the higher of 1.40 times the
-  non-negative overnight reference or that reference plus 0.08 EUR/kWh;
+  wholesale price and energy tax. Before the evening start, both morning
+  multipliers are 1.18 to cover round-trip inverter losses. The morning
+  threshold is the higher of 1.18 times the non-negative overnight reference
+  or that reference plus 0.005 EUR/kWh, then adds the 0.03 EUR/kWh battery
+  degradation cost;
 - applies these thresholds to non-charging intervals:
 
   | Time | Condition | Threshold |
   | --- | --- | --- |
-  | Before the evening start (17:00 weekdays, 16:00 weekends) | Midday top-up scheduled | Higher of 1.22 times the non-negative overnight reference or that reference plus 0.05 EUR/kWh |
-  | Before 17:00 on weekdays | No midday top-up scheduled, including when SoC is at least 85% during the 10:15 re-evaluation | Higher of the base threshold using the overnight reference and 1.40 multiplier, or 80% of the 17:00 to 20:00 average price |
-  | Before 16:00 on weekends | No midday top-up scheduled | Higher of 1.40 times the non-negative overnight reference or that reference plus 0.08 EUR/kWh |
-  | From the evening start (17:00 weekdays, 16:00 weekends) | Midday top-up scheduled | Higher of the non-negative midday reference price divided by 0.85 plus 0.035 EUR/kWh, or 85% of the 17:00 to 20:00 average price |
-  | From the evening start (17:00 weekdays, 16:00 weekends) | No midday top-up scheduled, including when SoC is at least 85% during the 10:15 re-evaluation | Higher of the non-negative overnight reference price divided by 0.85 plus 0.035 EUR/kWh, or 85% of the 17:00 to 20:00 average price |
+  | Before the evening start (17:00 weekdays, 16:00 weekends) | Midday top-up scheduled | Higher of 1.18 times the non-negative overnight reference or that reference plus 0.005 EUR/kWh, then add 0.03 EUR/kWh battery degradation |
+  | Before 17:00 on weekdays | No midday top-up scheduled, including when SoC is at least 85% during the 10:15 re-evaluation | Higher of the morning threshold using the overnight reference and 1.18 multiplier, or 80% of the 17:00 to 20:00 average price |
+  | Before 16:00 on weekends | No midday top-up scheduled | Higher of 1.18 times the non-negative overnight reference or that reference plus 0.005 EUR/kWh, then add 0.03 EUR/kWh battery degradation |
+  | From the evening start (17:00 weekdays, 16:00 weekends) | Midday top-up scheduled | Higher of the non-negative midday reference price divided by 0.85, plus 0.03 EUR/kWh battery degradation and 0.005 EUR/kWh minimum net profit, or 85% of the 17:00 to 20:00 average price |
+  | From the evening start (17:00 weekdays, 16:00 weekends) | No midday top-up scheduled, including when SoC is at least 85% during the 10:15 re-evaluation | Higher of the non-negative overnight reference price divided by 0.85, plus 0.03 EUR/kWh battery degradation and 0.005 EUR/kWh minimum net profit, or 85% of the 17:00 to 20:00 average price |
 
   At or above the applicable threshold, the mode is **SelfUse**; below it,
   the mode is **Backup**. Scheduled charging intervals remain **ForceCharge**.
@@ -223,10 +223,10 @@ selection are at the top of `CheapEnergyCalendar.gs`.
 
 Battery constants, including the 23:00 trigger hour, 15-minute interval,
 `FOX_NEGATIVE_PRICE_CHARGE_THRESHOLD_EUR` (default `0` EUR/kWh), 90% charge
-efficiency, 85% SoC skip threshold, 1.22 midday-top-up morning multiplier and
-0.05 EUR/kWh top-up morning spread, 1.40 no-top-up morning multiplier and
-0.08 EUR/kWh spread, the 0.85 evening round-trip efficiency assumption and
-0.035 EUR/kWh minimum evening profit, and the 80% weekday morning evening-price
+efficiency, 85% SoC skip threshold, 1.18 morning multipliers and
+0.005 EUR/kWh morning spreads, 0.03 EUR/kWh battery degradation cost, the
+0.85 evening round-trip efficiency assumption and 0.005 EUR/kWh minimum net
+evening profit, and the 80% weekday morning evening-price
 floor when no midday top-up is scheduled,
 17:00 weekday and 16:00 weekend evening starts,
 17:00 to 20:00 evening benchmark (`FOX_EVENING_BENCHMARK_START_HOUR` and
