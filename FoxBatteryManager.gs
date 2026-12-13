@@ -3,6 +3,7 @@ const FOX_MIDDAY_TRIGGER_HOUR = 10;
 const FOX_BASE_URL = 'https://www.foxesscloud.com';
 const FOX_PRICE_API_URL = 'https://public.api.energyzero.nl/public/v1/prices';
 const FOX_PRICE_INTERVAL_MINUTES = 15;
+const FOX_STORED_PRICE_PROPERTY = 'LAST_CHARGE_AVG_PRICE_EUR';
 const FOX_RETRYABLE_HTTP_STATUSES = [408, 429, 500, 502, 503, 504];
 // Compared against all-in consumer prices, including fees, taxes, and VAT.
 const FOX_NEGATIVE_PRICE_CHARGE_THRESHOLD_EUR = 0;
@@ -88,6 +89,7 @@ const FOX_MESSAGES = {
     scheduleUpdated:
       'Fox ESS scheduler updated for {date}: SoC {currentSoc}%, ' +
       '{requiredQuarters} charging quarter(s), ' +
+      'effective overnight reference {effectiveReferencePrice} EUR/kWh, ' +
       '{groupCount}/{maxGroupCount} group(s), ' +
       'morning discharge threshold {minDischargePrice} EUR/kWh, ' +
       'after-{eveningStartHour}:00 threshold {eveningDischargePrice} EUR/kWh; ' +
@@ -488,9 +490,28 @@ function getFoxAveragePriceInHours(prices, timeZone, startHour, endHour) {
     matchingPrices.length;
 }
 
+function parseFoxStoredChargePrice(rawValue) {
+  if (rawValue === null || rawValue === undefined) {
+    return null;
+  }
+  const value = typeof rawValue === 'string'
+    ? (rawValue.trim() === '' ? null : Number(rawValue.trim()))
+    : rawValue;
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function getFoxStoredChargePrice(scriptProperties) {
+  return parseFoxStoredChargePrice(
+    scriptProperties.getProperty(FOX_STORED_PRICE_PROPERTY)
+  );
+}
+
 function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options) {
   const planOptions = options || {};
   const middayOnly = planOptions.middayOnly === true;
+  const storedChargePrice = parseFoxStoredChargePrice(
+    planOptions.storedChargePrice === undefined ? null : planOptions.storedChargePrice
+  );
   const minSocOnGrid = planOptions.minSocOnGrid === undefined
     ? FOX_DEFAULT_MIN_SOC_ON_GRID
     : planOptions.minSocOnGrid;
@@ -514,6 +535,7 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
       (batteryCapacityWh * ((100 - currentSoc) / 100)) /
       (forcePowerWatts * chargeEfficiency * (FOX_PRICE_INTERVAL_MINUTES / 60))
     );
+  const primaryChargeScheduled = !middayOnly && requiredQuarters > 0;
   // When charging is skipped, use a hypothetical overnight window as a reference.
   const referenceQuarters = requiredQuarters || Math.max(fullChargeQuarters, 1);
   const overnightWindow = findCheapestPriceWindow(
@@ -554,7 +576,11 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
   const eveningStartHour = isWeekend
     ? FOX_WEEKEND_EVENING_START_HOUR
     : FOX_WEEKDAY_EVENING_START_HOUR;
-  const morningEffectiveRef = Math.max(overnightWindow.averagePrice, 0);
+  const effectiveOvernightReference = !primaryChargeScheduled &&
+      storedChargePrice !== null
+    ? Math.max(overnightWindow.averagePrice, storedChargePrice)
+    : overnightWindow.averagePrice;
+  const morningEffectiveRef = Math.max(effectiveOvernightReference, 0);
   const morningMultiplier = hasFullMiddayCharge
     ? FOX_MIDDAY_TOPUP_MORNING_MULTIPLIER
     : FOX_WEEKDAY_NO_MIDDAY_MORNING_MULTIPLIER;
@@ -571,7 +597,7 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
     : baseMorningThreshold;
   const eveningReferencePrice = hasFullMiddayCharge
     ? middayWindow.averagePrice
-    : overnightWindow.averagePrice;
+    : effectiveOvernightReference;
   const effectiveEveningRef = Math.max(eveningReferencePrice, 0);
   // Cover round-trip inverter losses, battery wear, and minimum net profit.
   const baseEveningThreshold =
@@ -582,7 +608,6 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
     baseEveningThreshold,
     eveningAveragePrice * 0.85
   );
-  const primaryChargeScheduled = !middayOnly && requiredQuarters > 0;
   const intervals = prices.map(interval => {
     const clockIndex = interval.clockIndex === undefined
       ? getFoxLocalClockIndex(interval, timeZone)
@@ -654,6 +679,7 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
     currentSoc: currentSoc,
     requiredQuarters: requiredQuarters,
     averageChargePrice: overnightWindow.averagePrice,
+    effectiveReferencePrice: effectiveOvernightReference,
     minDischargePrice: morningDischargeThreshold,
     eveningStartHour: eveningStartHour,
     eveningDischargePrice: eveningDischargeThreshold,
@@ -665,6 +691,64 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
     middayAveragePrice: middayWindow ? middayWindow.averagePrice : null,
     intervals: intervals
   };
+}
+
+function calculateFoxUpdatedStoredChargePrice({
+  currentSoc,
+  storedChargePrice,
+  intervals,
+  prices,
+  batteryCapacityWh,
+  forcePowerWatts,
+  chargeEfficiency
+}) {
+  const previousPrice = parseFoxStoredChargePrice(storedChargePrice);
+  const pricesByClockIndex = new Map();
+  prices.forEach(price => {
+    if (price.clockIndex !== undefined) {
+      pricesByClockIndex.set(price.clockIndex, price);
+    }
+  });
+  const forceChargePrices = [];
+  intervals.forEach((interval, index) => {
+    if (interval.workMode !== 'ForceCharge') {
+      return;
+    }
+    const priceEntry = interval.clockIndex !== undefined
+      ? pricesByClockIndex.get(interval.clockIndex)
+      : null;
+    const priceInterval = priceEntry || prices[index];
+    forceChargePrices.push(priceInterval.price);
+  });
+  if (forceChargePrices.length === 0) {
+    return null;
+  }
+
+  const newChargeAveragePrice = forceChargePrices.reduce(
+    (sum, price) => sum + price,
+    0
+  ) / forceChargePrices.length;
+  const energyPerQuarterWh = forcePowerWatts * chargeEfficiency *
+    (FOX_PRICE_INTERVAL_MINUTES / 60);
+  const rawAddedSoc = (
+    forceChargePrices.length * energyPerQuarterWh / batteryCapacityWh
+  ) * 100;
+  const addedSoc = Math.min(Math.max(0, 100 - currentSoc), rawAddedSoc);
+  if (addedSoc <= 0) {
+    return null;
+  }
+  if (previousPrice === null) {
+    return newChargeAveragePrice;
+  }
+
+  const effectiveCurrentSoc = Math.min(
+    Math.max(0, currentSoc),
+    100 - addedSoc
+  );
+  return (
+    previousPrice * effectiveCurrentSoc +
+    newChargeAveragePrice * addedSoc
+  ) / (effectiveCurrentSoc + addedSoc);
 }
 
 function validateFoxSchedulerIntervals(intervals, timeZone) {
@@ -841,6 +925,13 @@ function updateFoxChargeScheduleLocked(middayOnly) {
   const consumerPrices = applyFoxConsumerPrices(rawPrices, scriptProperties);
   const prices = validateFoxSchedulerIntervals(consumerPrices, timeZone);
   const currentSoc = getFoxBatterySoc(apiKey, deviceSN);
+  let storedChargePrice;
+  if (currentSoc <= minSocOnGrid + 5) {
+    scriptProperties.deleteProperty(FOX_STORED_PRICE_PROPERTY);
+    storedChargePrice = null;
+  } else {
+    storedChargePrice = getFoxStoredChargePrice(scriptProperties);
+  }
   const plan = createFoxBatteryPlan(
     prices,
     currentSoc,
@@ -852,7 +943,8 @@ function updateFoxChargeScheduleLocked(middayOnly) {
       minSocOnGrid: minSocOnGrid,
       batteryCapacityWh: batteryCapacityWh,
       forcePowerWatts: forcePowerWatts,
-      chargeEfficiency: FOX_CHARGE_EFFICIENCY
+      chargeEfficiency: FOX_CHARGE_EFFICIENCY,
+      storedChargePrice: storedChargePrice
     }
   );
   const groups = mergeFoxScheduleGroups(plan.intervals, scheduleValues, timeZone);
@@ -905,10 +997,27 @@ function updateFoxChargeScheduleLocked(middayOnly) {
     }
   );
 
+  const updatedStoredPrice = calculateFoxUpdatedStoredChargePrice({
+    currentSoc: currentSoc,
+    storedChargePrice: storedChargePrice,
+    intervals: plan.intervals,
+    prices: prices,
+    batteryCapacityWh: batteryCapacityWh,
+    forcePowerWatts: forcePowerWatts,
+    chargeEfficiency: FOX_CHARGE_EFFICIENCY
+  });
+  if (updatedStoredPrice !== null && Number.isFinite(updatedStoredPrice)) {
+    scriptProperties.setProperty(
+      FOX_STORED_PRICE_PROPERTY,
+      updatedStoredPrice.toFixed(5)
+    );
+  }
+
   Logger.log(formatFoxMessage(FOX_MESSAGES.LOG_messages.scheduleUpdated, {
     date: targetDay.date,
     currentSoc: currentSoc,
     requiredQuarters: plan.requiredQuarters,
+    effectiveReferencePrice: plan.effectiveReferencePrice.toFixed(4),
     groupCount: groups.length,
     maxGroupCount: maxGroupCount,
     minDischargePrice: plan.minDischargePrice.toFixed(4),

@@ -70,10 +70,403 @@ function assertPrice(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 1e-10, `Expected ${expected}, got ${actual}`);
 }
 
+function createScheduleContext({
+  soc = 40,
+  priceOptions = { overnight: 0.10, midday: 0.60, evening: 0.15 },
+  propertyValues = {},
+  enableError = null
+} = {}) {
+  const properties = {
+    FOX_API_KEY: 'test-key',
+    FOX_DEVICE_SN: 'test-device',
+    FOX_FD_POWER_W: '1200',
+    FOX_BATTERY_CAPACITY_WH: '2400',
+    ...propertyValues
+  };
+  const propertyOperations = [];
+  const writes = [];
+  const logs = [];
+  const prices = createPrices(weekday, priceOptions);
+  const scriptProperties = {
+    getProperty(name) {
+      return Object.prototype.hasOwnProperty.call(properties, name)
+        ? properties[name]
+        : null;
+    },
+    deleteProperty(name) {
+      propertyOperations.push({ type: 'delete', name });
+      delete properties[name];
+    },
+    setProperty(name, value) {
+      propertyOperations.push({ type: 'set', name, value });
+      properties[name] = value;
+    }
+  };
+  const context = createScriptContext({
+    LockService: {
+      getScriptLock: () => ({
+        tryLock: () => true,
+        releaseLock: () => {}
+      })
+    },
+    PropertiesService: {
+      getScriptProperties: () => scriptProperties
+    },
+    Logger: { log: message => logs.push(message) }
+  });
+  context.getFoxBatteryTimeZone = () => 'UTC';
+  context.getFoxTodayBounds = () => ({ date: '2026-11-25', start: weekday });
+  context.getFoxTomorrowBounds = () => ({ date: '2026-11-26', start: weekday });
+  context.fetchFoxEnergyZeroPrices = () => prices;
+  context.getFoxBatterySoc = () => soc;
+  context.foxApiPost = (endpoint, apiKey, payload) => {
+    if (endpoint === '/op/v3/device/scheduler/get') {
+      return {
+        maxGroupCount: 96,
+        properties: { workmode: { enumList: ['SelfUse', 'Backup', 'ForceCharge'] } }
+      };
+    }
+    assert.equal(endpoint, '/op/v3/device/scheduler/enable');
+    if (enableError) {
+      throw enableError;
+    }
+    writes.push(payload);
+    return {};
+  };
+  return { context, properties, propertyOperations, writes, logs, prices };
+}
+
+test('stored charge prices are parsed as finite numbers, including negative values', () => {
+  const context = createScriptContext();
+  const invalidValues = [
+    null, undefined, '', '  ', 'abc', 'Infinity', 'NaN',
+    Infinity, -Infinity, NaN
+  ];
+
+  invalidValues.forEach(value => {
+    assert.equal(context.parseFoxStoredChargePrice(value), null);
+  });
+  assert.equal(context.parseFoxStoredChargePrice(' 0.32 '), 0.32);
+  assert.equal(context.parseFoxStoredChargePrice(-0.12), -0.12);
+  [
+    '', '  ', 'abc', 'Infinity', '-Infinity', 'NaN'
+  ].forEach(value => {
+    assert.equal(context.getFoxStoredChargePrice({
+      getProperty: name => {
+        assert.equal(name, 'LAST_CHARGE_AVG_PRICE_EUR');
+        return value;
+      }
+    }), null);
+  });
+  assert.equal(context.getFoxStoredChargePrice({
+    getProperty: () => '-0.12'
+  }), -0.12);
+});
+
+test('invalid direct and stored price values do not change planner thresholds', () => {
+  const context = createScriptContext();
+  const prices = createPrices(weekday);
+  const defaultPlan = createPlan(context, prices, 85);
+
+  [null, '', 'abc', 'Infinity', 'NaN', Infinity, -Infinity, NaN].forEach(storedChargePrice => {
+    const plan = createPlan(context, prices, 85, weekday, true, { storedChargePrice });
+    assertPrice(plan.effectiveReferencePrice, 0.25);
+    assertPrice(plan.minDischargePrice, defaultPlan.minDischargePrice);
+    assertPrice(plan.eveningDischargePrice, defaultPlan.eveningDischargePrice);
+  });
+});
+
+test('a valid negative stored price remains safe with negative overnight prices', () => {
+  const prices = createPrices(weekday, { overnight: -0.20, evening: -0.10 });
+  const plan = createPlan(createScriptContext(), prices, 85, weekday, true, {
+    storedChargePrice: -0.12
+  });
+
+  assertPrice(plan.effectiveReferencePrice, -0.12);
+  assertPrice(plan.minDischargePrice, 0.035);
+  assertPrice(plan.eveningDischargePrice, 0.035);
+});
+
+test('a stored price raises both references when no primary or midday charge is scheduled', () => {
+  const prices = createPrices(weekday, {
+    overnight: 0.18,
+    midday: 0.60,
+    evening: 0.40
+  });
+  const storedChargePrice = 0.32;
+  const noStoredPlan = createPlan(
+    createScriptContext(),
+    prices,
+    85,
+    weekday,
+    false
+  );
+  const tomorrowPlan = createPlan(
+    createScriptContext(),
+    prices,
+    85,
+    weekday,
+    false,
+    { storedChargePrice }
+  );
+  const middayPlan = createPlan(
+    createScriptContext(),
+    prices,
+    50,
+    weekday,
+    true,
+    { storedChargePrice }
+  );
+
+  [tomorrowPlan, middayPlan].forEach(plan => {
+    assert.equal(plan.middayTopUpScheduled, false);
+    assertPrice(plan.effectiveReferencePrice, storedChargePrice);
+    assertPrice(
+      plan.minDischargePrice,
+      Math.max(storedChargePrice * 1.18, storedChargePrice + 0.005) + 0.03
+    );
+    assertPrice(
+      plan.eveningDischargePrice,
+      storedChargePrice / 0.85 + 0.035
+    );
+  });
+  assert.equal(middayPlan.requiredQuarters > 0, true);
+  assert.equal(noStoredPlan.intervals[17 * 4].workMode, 'SelfUse');
+  assert.equal(tomorrowPlan.intervals[17 * 4].workMode, 'Backup');
+  assert.equal(middayPlan.intervals[17 * 4].workMode, 'Backup');
+});
+
+test('lower stored prices do not lower the current overnight reference', () => {
+  const plan = createPlan(
+    createScriptContext(),
+    createPrices(weekday, { overnight: 0.25 }),
+    85,
+    weekday,
+    true,
+    { storedChargePrice: 0.12 }
+  );
+
+  assertPrice(plan.effectiveReferencePrice, 0.25);
+  assertPrice(plan.minDischargePrice, 0.325);
+  assertPrice(plan.eveningDischargePrice, 0.25 / 0.85 + 0.035);
+});
+
+test('a midday top-up supplies the evening reference but not the morning reference', () => {
+  const storedChargePrice = 0.35;
+  const plan = createPlan(
+    createScriptContext(),
+    createPrices(weekday, { overnight: 0.18, midday: 0.15, evening: 0.22 }),
+    100,
+    weekday,
+    false,
+    { storedChargePrice }
+  );
+
+  assert.equal(plan.middayTopUpScheduled, true);
+  assertPrice(plan.effectiveReferencePrice, storedChargePrice);
+  assertPrice(
+    plan.minDischargePrice,
+    Math.max(storedChargePrice * 1.18, storedChargePrice + 0.005) + 0.03
+  );
+  assertPrice(plan.eveningDischargePrice, 0.15 / 0.85 + 0.035);
+});
+
+test('a primary overnight charge uses the current overnight reference, not stored cost', () => {
+  const plan = createPlan(
+    createScriptContext(),
+    createPrices(weekday, { overnight: 0.18, midday: 0.60, evening: 0.15 }),
+    50,
+    weekday,
+    false,
+    { storedChargePrice: 0.32 }
+  );
+
+  assertPrice(plan.effectiveReferencePrice, 0.18);
+  assertPrice(plan.minDischargePrice, 0.18 * 1.18 + 0.03);
+});
+
+test('a first stored price averages overnight, midday, and negative-price charges by quarter', () => {
+  const context = createScriptContext();
+  const prices = createPrices(weekday, {
+    overnight: 0.10,
+    midday: 0.20,
+    evening: 0.27
+  });
+  prices[90].price = -0.01;
+  const plan = createPlan(context, prices, 84.99, weekday, false);
+  const forceChargeIntervals = plan.intervals.filter(
+    interval => interval.workMode === 'ForceCharge'
+  );
+  const updatedPrice = context.calculateFoxUpdatedStoredChargePrice({
+    currentSoc: 84.99,
+    storedChargePrice: null,
+    intervals: plan.intervals,
+    prices,
+    batteryCapacityWh: 2400,
+    forcePowerWatts: 1200,
+    chargeEfficiency: 0.90
+  });
+
+  assert.equal(plan.middayTopUpScheduled, true);
+  assert.equal(forceChargeIntervals.length, 8);
+  assertPrice(updatedPrice, (2 * 0.10 + 5 * 0.20 - 0.01) / 8);
+});
+
+test('stored price weighting uses charged SoC and caps added SoC at full charge', () => {
+  const context = createScriptContext();
+  const prices = createPrices(weekday, {
+    overnight: 0.10,
+    midday: 0.20,
+    evening: 0.27
+  });
+  prices[90].price = -0.01;
+  const plan = createPlan(context, prices, 84.99, weekday, false);
+  const forceChargeIntervals = plan.intervals.filter(
+    interval => interval.workMode === 'ForceCharge'
+  );
+  const newChargeAverage = (2 * 0.10 + 5 * 0.20 - 0.01) / 8;
+  const availableSoc = 100 - 84.99;
+  const updatedPrice = context.calculateFoxUpdatedStoredChargePrice({
+    currentSoc: 84.99,
+    storedChargePrice: 0.30,
+    intervals: plan.intervals,
+    prices,
+    batteryCapacityWh: 2400,
+    forcePowerWatts: 1200,
+    chargeEfficiency: 0.90
+  });
+
+  assert.equal(forceChargeIntervals.length, 8);
+  assert.ok(
+    forceChargeIntervals.length * 1200 * 0.90 * 0.25 / 2400 * 100 >
+    availableSoc
+  );
+  assertPrice(
+    updatedPrice,
+    (0.30 * 84.99 + newChargeAverage * availableSoc) / 100
+  );
+});
+
+test('stored price helper pairs charging intervals by clock index', () => {
+  const context = createScriptContext();
+  const intervals = [0, 1, 40, 41, 42].map(clockIndex => ({
+    clockIndex,
+    workMode: 'ForceCharge'
+  }));
+  const prices = [
+    { clockIndex: 41, price: 0.30 },
+    { clockIndex: 0, price: 0.10 },
+    { clockIndex: 42, price: -0.10 },
+    { clockIndex: 1, price: 0.20 },
+    { clockIndex: 40, price: 0.30 }
+  ];
+
+  const updatedPrice = context.calculateFoxUpdatedStoredChargePrice({
+    currentSoc: 20,
+    storedChargePrice: null,
+    intervals,
+    prices,
+    batteryCapacityWh: 2400,
+    forcePowerWatts: 1200,
+    chargeEfficiency: 0.90
+  });
+
+  assertPrice(updatedPrice, 0.16);
+});
+
+test('weighted charge price is persisted to five decimal places after scheduler success', () => {
+  const { context, properties, propertyOperations } = createScheduleContext({
+    soc: 40,
+    priceOptions: { overnight: 0.123456, midday: 0.60, evening: 0.15 },
+    propertyValues: { LAST_CHARGE_AVG_PRICE_EUR: '0.30000' }
+  });
+
+  context.updateFoxChargeSchedule(false);
+
+  assert.equal(properties.LAST_CHARGE_AVG_PRICE_EUR, '0.19407');
+  assert.deepEqual(propertyOperations, [{
+    type: 'set',
+    name: 'LAST_CHARGE_AVG_PRICE_EUR',
+    value: '0.19407'
+  }]);
+});
+
+test('a valid stored Script Property reaches planning and the schedule log', () => {
+  const { context, logs } = createScheduleContext({
+    soc: 85,
+    priceOptions: { overnight: 0.18, midday: 0.60, evening: 0.15 },
+    propertyValues: { LAST_CHARGE_AVG_PRICE_EUR: '0.32' }
+  });
+  const originalPlanner = context.createFoxBatteryPlan;
+  let effectiveReferencePrice;
+  context.createFoxBatteryPlan = (...args) => {
+    const plan = originalPlanner(...args);
+    effectiveReferencePrice = plan.effectiveReferencePrice;
+    return plan;
+  };
+
+  context.updateFoxChargeSchedule(false);
+
+  assertPrice(effectiveReferencePrice, 0.32);
+  assert.match(logs[0], /effective overnight reference 0\.3200 EUR\/kWh/);
+});
+
+test('stored charge price resets before planning at minSocOnGrid plus five', () => {
+  const { context, properties, propertyOperations } = createScheduleContext({
+    soc: 15,
+    propertyValues: { LAST_CHARGE_AVG_PRICE_EUR: '0.40' }
+  });
+  const originalPlanner = context.createFoxBatteryPlan;
+  let observedStoredPrice = 'not observed';
+  context.createFoxBatteryPlan = (...args) => {
+    observedStoredPrice = args[4].storedChargePrice;
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(properties, 'LAST_CHARGE_AVG_PRICE_EUR'),
+      false
+    );
+    return originalPlanner(...args);
+  };
+
+  context.updateFoxChargeSchedule(false);
+
+  assert.equal(observedStoredPrice, null);
+  assert.equal(propertyOperations[0].type, 'delete');
+  assert.equal(propertyOperations[0].name, 'LAST_CHARGE_AVG_PRICE_EUR');
+  assert.equal(propertyOperations[1].type, 'set');
+  assert.equal(properties.LAST_CHARGE_AVG_PRICE_EUR, '0.10000');
+});
+
+test('stored price is not updated when scheduler enable fails', () => {
+  const { context, propertyOperations } = createScheduleContext({
+    soc: 40,
+    propertyValues: { LAST_CHARGE_AVG_PRICE_EUR: '0.30' },
+    enableError: new Error('scheduler rejected update')
+  });
+
+  assert.throws(
+    () => context.updateFoxChargeSchedule(false),
+    /scheduler rejected update/
+  );
+  assert.equal(propertyOperations.some(operation => operation.type === 'set'), false);
+});
+
+test('stored price is not overwritten when the accepted plan has no charging', () => {
+  const { context, properties, propertyOperations } = createScheduleContext({
+    soc: 85,
+    propertyValues: { LAST_CHARGE_AVG_PRICE_EUR: '0.40' }
+  });
+
+  context.updateFoxChargeSchedule(false);
+
+  assert.equal(properties.LAST_CHARGE_AVG_PRICE_EUR, '0.40');
+  assert.equal(propertyOperations.some(operation => operation.type === 'set'), false);
+});
+
 for (const soc of [85, 100]) {
   test(`weekday midday SoC ${soc}% uses no-top-up thresholds without a top-up`, () => {
     const plan = createPlan(createScriptContext(), createPrices(weekday), soc);
 
+    assertPrice(plan.effectiveReferencePrice, 0.25);
     assertPrice(plan.minDischargePrice, 0.325);
     assertPrice(plan.eveningDischargePrice, 0.25 / 0.85 + 0.035);
     assert.equal(plan.requiredQuarters, 0);

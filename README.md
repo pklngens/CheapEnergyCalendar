@@ -88,8 +88,18 @@ The manager:
 
   At or above the applicable threshold, the mode is **SelfUse**; below it,
   the mode is **Backup**. Scheduled charging intervals remain **ForceCharge**.
-  The evening reference is the midday window average only when that top-up is
-  actually scheduled; otherwise it is the overnight window average.
+  When a primary overnight charge is scheduled, its current overnight-window
+  average is the reference. If no primary overnight charge is scheduled, the
+  automatically stored charge price can raise the overnight-based morning
+  reference. A scheduled midday top-up supplies the evening reference instead;
+  it does not replace the overnight-based morning reference.
+- tracks `LAST_CHARGE_AVG_PRICE_EUR` automatically in Script Properties as a
+  SoC-weighted average across scheduled charging intervals, including charge
+  windows on successive days. This stored cost floor helps prevent discharging
+  at a loss after market prices drop. It is updated only after Fox ESS accepts
+  a schedule, and resets automatically when current SoC is at or below
+  `minSocOnGrid + 5` percentage points. Do not add this managed property to
+  Script Properties manually.
 - smooths isolated single-quarter mode changes: **SelfUse** between
   **Backup** intervals becomes **Backup**, and **Backup** between contiguous
   **SelfUse** intervals becomes **SelfUse**. This smoothing does not change
@@ -126,7 +136,7 @@ manager does not communicate with the P1 meter.
 ```mermaid
 flowchart TD
     A[23:00 daily plan] --> B{SoC >= 85%?}
-    B -- Yes --> C[Skip primary overnight charge<br/>Use hypothetical overnight reference]
+    B -- Yes --> C[Skip primary overnight charge<br/>Use hypothetical overnight window]
     B -- No --> D[Plan required overnight charge<br/>in cheapest 00:00-07:00 window]
     C --> E[Estimate midday top-up at 60% of full-charge quarters]
     D --> E
@@ -141,11 +151,33 @@ flowchart TD
     L -- No --> N[Do not schedule midday top-up]
     J -- No --> O[Do not schedule midday top-up]
 
-    P["For each non-charging interval, compare price<br/>with its applicable computed discharge threshold<br/>Scheduled midday top-up lowers the daytime threshold; evening threshold uses break-even cost"] --> Q{Price meets threshold?}
-    Q -- Yes --> R[SelfUse]
-    Q -- No --> S[Backup]
-    R --> T[Apply 15-minute anti-chatter filter]
-    S --> T
+    A --> P{SoC at or below minSocOnGrid + 5?}
+    I --> P
+    P -- Yes --> Q[Delete stored charge price<br/>Treat as unset]
+    P -- No --> R[Read valid stored charge price<br/>if present]
+    Q --> S{Primary overnight charge scheduled?}
+    R --> S
+    S -- Yes --> T[Overnight reference = current overnight-window average]
+    S -- No --> U[Overnight reference = higher of current average<br/>and valid stored price, if present]
+    T --> V["Morning thresholds use overnight reference.<br/>Evening uses midday average only when top-up is scheduled;<br/>otherwise it uses the overnight reference."]
+    U --> V
+    V --> W{Price meets applicable threshold?}
+    W -- Yes --> X[SelfUse]
+    W -- No --> Y[Backup]
+    X --> Z[Apply 15-minute anti-chatter filter]
+    Y --> Z
+
+    G --> AA[Merge charge windows and interval modes]
+    H --> AA
+    M --> AA
+    N --> AA
+    O --> AA
+    Z --> AA
+    AA --> AB{Scheduler enable succeeds?}
+    AB -- No --> AC[Do not update stored charge price]
+    AB -- Yes --> AD{Any ForceCharge intervals?}
+    AD -- Yes --> AE[Persist SoC-weighted charge price<br/>to five decimal places]
+    AD -- No --> AF[Do not overwrite stored charge price]
 ```
 
 ## Setup
@@ -169,6 +201,8 @@ flowchart TD
    | `SUPPLIER_FEE_EUR_KWH` | Battery manager (optional) | Supplier purchase fee excluding VAT in EUR/kWh, default `0`. |
    | `VAT_PERCENTAGE` | Battery manager (optional) | VAT percentage, for example `21`; default `0`. |
 
+   `LAST_CHARGE_AVG_PRICE_EUR` is managed automatically by the battery script;
+   do not configure it manually.
    `FOX_BATTERY_CAPACITY_WH` is the connected battery's capacity, not the
    inverter's power rating; `FOX_FD_POWER_W` is the charging power. Configure
    both for the actual battery and supported charge power.
@@ -222,6 +256,8 @@ Calendar constants, event text, the 16:00 trigger hour, and the five-hour
 selection are at the top of `CheapEnergyCalendar.gs`.
 
 Battery constants, including the 23:00 trigger hour, 15-minute interval,
+`FOX_STORED_PRICE_PROPERTY` (`LAST_CHARGE_AVG_PRICE_EUR`, managed automatically;
+not a manually configured Script Property),
 `FOX_NEGATIVE_PRICE_CHARGE_THRESHOLD_EUR` (default `0` EUR/kWh), 90% charge
 efficiency, 85% SoC skip threshold, 1.18 morning multipliers and
 0.005 EUR/kWh morning spreads, 0.03 EUR/kWh battery degradation cost, the
