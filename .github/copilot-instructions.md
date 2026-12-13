@@ -16,7 +16,12 @@ battery triggers separate: `installCalendarTrigger` manages only the calendar
 handler, while `installFoxBatteryTrigger` manages only the battery handler.
 Keep the setup and behavior documented in `README.md` aligned with the scripts.
 When changing scheduling behavior or tuning constants, update the matching
-README behavior description and constants summary in the same change.
+README behavior description and constants summary in the same change. Review
+the `Daily Decision Flow` Mermaid diagram too; update it whenever it no longer
+represents the scheduling branches, and check its syntax for GitHub rendering.
+Keep the behavior-specific thresholds and property lifecycle below synchronized
+with `FoxBatteryManager.gs`; update them in the same change when behavior is
+tuned.
 For every Script Property change, update and verify the README property matrix
 against the code's requiredness, defaults, accepted values, and validation.
 
@@ -47,9 +52,14 @@ tests with `& 'C:\Program Files\nodejs\node.exe' --test test-fox-battery-plan.js
   guards, including cases where an invalid or oversized plan must not be
   written. Keep test fixtures and expected intervals aligned with the final
   constants, using named values instead of unexplained numeric literals.
+- Test the scheduler group limit through `updateFoxChargeSchedule`: mock the
+  device-reported `maxGroupCount`, verify a plan within the limit reaches
+  `/op/v3/device/scheduler/enable`, and verify an oversized plan does not.
+  Use named fixture values and assert that the existing schedule is preserved
+  on rejection.
 - After planner changes, cross-check `FoxBatteryManager.gs`,
   `test-fox-battery-plan.js`, and the matching README behavior descriptions and
-  constants summary against the final implementation.
+  constants summary and Mermaid flow against the final implementation.
 - Preserve the validation-before-calendar-mutation flow. Reject missing,
   malformed, non-finite, or discontinuous API data, and require exactly four
   quarter-hour prices per hour before deleting or creating events.
@@ -57,19 +67,32 @@ tests with `& 'C:\Program Files\nodejs\node.exe' --test test-fox-battery-plan.js
   Do not convert it from EUR/MWh.
 - The battery manager reads SoC via `/op/v0/device/real/query` with
   `{sn: deviceSN, variables: ['SoC']}` and validates the returned percentage.
-  Use the configurable 17:00–22:00 evening benchmark defined by
+  Use the configurable 17:00–20:00 evening benchmark defined by
   `FOX_EVENING_BENCHMARK_START_HOUR` and `FOX_EVENING_BENCHMARK_END_HOUR` for
-  midday top-up eligibility and discharge threshold floors.
-  For discharge thresholds before the evening start, use the lower 1.22
-  multiplier and 0.05 EUR/kWh minimum spread only when a midday top-up is
-  actually scheduled; otherwise use the strict 1.40 multiplier and 0.08
-  EUR/kWh spread. Preserve the weekday 80%-of-evening-average floor when no
-  top-up is scheduled. For evening discharge, set the base threshold to
-  `Math.max(referencePrice, 0) / 0.85 + 0.035`, using the midday window average
-  only when its top-up is scheduled and the overnight window average otherwise;
-  retain the 85%-of-evening-average threshold floor. For the 23:00 plan, size
-  the midday top-up as `Math.max(1, Math.ceil(fullChargeQuarters * 0.6))`;
-  the 10:15 re-evaluation continues to use `requiredQuarters`.
+  midday top-up eligibility and discharge threshold floors. Require both the
+  1.18 midday price multiplier and the 0.06 EUR/kWh minimum spread for a
+  top-up. Current morning
+  thresholds use 1.18 multipliers, 0.005 EUR/kWh minimum spreads, and add
+  `FOX_BATTERY_DEGRADATION_EUR_KWH` (0.03 EUR/kWh); preserve the weekday
+  80%-of-evening-average floor when no top-up is scheduled. Evening discharge
+  uses `Math.max(referencePrice, 0) / 0.85 + 0.035`, with the midday window
+  average only when its top-up is scheduled and the effective overnight
+  reference otherwise; retain the 85%-of-evening-average floor. For the 23:00
+  plan, size the midday top-up as
+  `Math.max(1, Math.ceil(fullChargeQuarters * 0.6))`; the 10:15 re-evaluation
+  continues to use `requiredQuarters`.
+  `LAST_CHARGE_AVG_PRICE_EUR` is script-managed, not a user-configured
+  property. Delete it when `currentSoc <= minSocOnGrid + 5`; otherwise read
+  only a finite stored value. A primary overnight charge uses the current
+  overnight-window average. Without a primary overnight charge, a valid stored
+  price can raise the overnight reference via
+  `Math.max(overnightWindow.averagePrice, storedChargePrice)`. Morning
+  thresholds always use that effective overnight reference; a scheduled
+  midday top-up replaces it only for the evening reference. Persist the
+  SoC-weighted average of planned `ForceCharge` intervals to five decimals only
+  after scheduler enable succeeds, and do not overwrite it when no charging
+  is scheduled. Keep this property out of the manually configured properties
+  table in `README.md`.
   It calculates the full-charge quarter count from the required
   `FOX_BATTERY_CAPACITY_WH`, configured `FOX_FD_POWER_W`, 90% charge efficiency,
   and 15-minute interval duration. Calculate active `requiredQuarters` directly
