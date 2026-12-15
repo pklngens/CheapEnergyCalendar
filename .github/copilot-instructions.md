@@ -11,14 +11,22 @@ The calendar flow is implemented in `scheduleCheapestElectricity`: validate
 the API response and 15-minute intervals, keep only the requested Dutch day,
 average four intervals per hour, select the cheapest hours, then replace
 matching calendar events and create events for contiguous selected hours. The
-battery flow is implemented in `syncFoxESSForTomorrow`. Keep the calendar and
-battery triggers separate: `installCalendarTrigger` manages only the calendar
-handler, while `installFoxBatteryTrigger` manages only the battery handler.
+battery flow has three handlers: `syncFoxESSForMidday` at 10:15,
+`syncFoxESSForAfternoon` at 14:30, and `syncFoxESSForTomorrow` at 23:00.
+`installCalendarTrigger` manages only the calendar handler, while
+`installFoxBatteryTrigger` manages all battery handlers.
 Keep the setup and behavior documented in `README.md` aligned with the scripts.
 When changing scheduling behavior or tuning constants, update the matching
-README behavior description and constants summary in the same change. Review
-the `Daily Decision Flow` Mermaid diagram too; update it whenever it no longer
-represents the scheduling branches, and check its syntax for GitHub rendering.
+README behavior description and constants summary in the same change. Document
+changes to trigger times and user-facing schedule log fields in the same change,
+including their formats and when they apply; do not leave these as follow-up
+documentation work. Review the `Daily Decision Flow` Mermaid diagram whenever
+the scheduling branches change. Quote labels containing formulas, comparison
+operators, percentages, or punctuation as needed, and verify that the edited
+diagram is valid for GitHub rendering.
+After changing a trigger time, constant, threshold, or log format, search the
+scripts, tests, README, and these instructions for stale values or descriptions
+and update every affected reference.
 Keep the behavior-specific thresholds and property lifecycle below synchronized
 with `FoxBatteryManager.gs`; update them in the same change when behavior is
 tuned.
@@ -51,7 +59,8 @@ tests with `& 'C:\Program Files\nodejs\node.exe' --test test-fox-battery-plan.js
   focused offline tests for the affected threshold boundaries and safety
   guards, including cases where an invalid or oversized plan must not be
   written. Keep test fixtures and expected intervals aligned with the final
-  constants, using named values instead of unexplained numeric literals.
+  constants and trigger times, using named values instead of unexplained
+  numeric literals. Update tests for changed schedule-log fields and formats.
 - Test the scheduler group limit through `updateFoxChargeSchedule`: mock the
   device-reported `maxGroupCount`, verify a plan within the limit reaches
   `/op/v3/device/scheduler/enable`, and verify an oversized plan does not.
@@ -77,8 +86,14 @@ tests with `& 'C:\Program Files\nodejs\node.exe' --test test-fox-battery-plan.js
   80%-of-evening-average floor when no top-up is scheduled. Evening discharge
   uses `Math.max(referencePrice, 0) / 0.85 + 0.035`, with the midday window
   average only when its top-up is scheduled and the effective overnight
-  reference otherwise; retain the 85%-of-evening-average floor. For the 23:00
-  plan, size the midday top-up as
+  reference otherwise; retain the 85%-of-evening-average floor. In the 14:30
+  afternoon run, use the lower of the effective overnight reference and
+  tomorrow's cheapest 00:00-07:00 window average for the evening reference,
+  while retaining the same efficiency, degradation, minimum-profit, and
+  evening-average-floor calculations. Do not schedule a midday top-up in this
+  run. If tomorrow's prices are unpublished, log a warning and return without
+  updating the schedule or sending a failure alert. For the 23:00 plan, size
+  the midday top-up as
   `Math.max(1, Math.ceil(fullChargeQuarters * 0.6))`; the 10:15 re-evaluation
   continues to use `requiredQuarters`.
   `LAST_CHARGE_AVG_PRICE_EUR` is script-managed, not a user-configured
@@ -112,7 +127,7 @@ tests with `& 'C:\Program Files\nodejs\node.exe' --test test-fox-battery-plan.js
   final group count against the device-reported `maxGroupCount` and do not write
   if it exceeds the limit.
 - Use epoch timestamps for interval continuity and hour grouping. The calendar
-  trigger runs at 16:00 and the battery trigger at 23:00 in
+  trigger runs at 16:00 and battery triggers run at 10:15, 14:30, and 23:00 in
   `Europe/Amsterdam` to allow for price publication and overnight scheduling.
   The time zone comes from the `SCRIPT_TIME_ZONE` Script Property; reinstall
   both triggers after changing it. Avoid depending on the machine's local time

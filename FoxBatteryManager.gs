@@ -99,7 +99,7 @@ const FOX_MESSAGES = {
       '{groupCount}/{maxGroupCount} group(s), ' +
       'morning discharge threshold {minDischargePrice} EUR/kWh, ' +
       'after-{eveningStartHour}:00 threshold {eveningDischargePrice} EUR/kWh; ' +
-      'midday top-up {middayTopUp}.'
+      'midday top-up {middayTopUp}; next-day replacement {replacementInfo}.'
   }
 };
 
@@ -730,6 +730,9 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
       ? middayWindow.clockIndex + middayQuarterCount
       : null,
     middayAveragePrice: middayWindow ? middayWindow.averagePrice : null,
+    replacementAveragePrice: replacementWindow
+      ? replacementWindow.averagePrice
+      : null,
     intervals: intervals
   };
 }
@@ -1095,7 +1098,10 @@ function updateFoxChargeScheduleLocked(middayOnly, afternoonOnly) {
         '-' +
         formatFoxClockIndex(plan.middayWindowEndClockIndex) +
         ' at ' + plan.middayAveragePrice.toFixed(4) + ' EUR/kWh'
-      : 'not scheduled'
+      : 'not scheduled',
+    replacementInfo: plan.replacementAveragePrice !== null
+      ? plan.replacementAveragePrice.toFixed(4) + ' EUR/kWh'
+      : 'not applicable'
   }));
 }
 

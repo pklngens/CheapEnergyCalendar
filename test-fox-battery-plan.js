@@ -417,6 +417,7 @@ test('a valid stored Script Property reaches planning and the schedule log', () 
 
   assertPrice(effectiveReferencePrice, 0.32);
   assert.match(logs[0], /effective overnight reference 0\.3200 EUR\/kWh/);
+  assert.match(logs[0], /next-day replacement not applicable/);
 });
 
 test('stored charge price resets before planning at minSocOnGrid plus five', () => {
@@ -595,6 +596,7 @@ test('afternoon planning uses tomorrow overnight replacement cost without chargi
 
   assert.equal(plan.middayTopUpScheduled, false);
   assert.equal(plan.middayWindow, null);
+  assertPrice(plan.replacementAveragePrice, 0.05);
   assertPrice(plan.eveningDischargePrice, Math.max(
     0.05 / 0.85 + 0.03 + 0.005,
     0.20 * 0.85
@@ -603,6 +605,14 @@ test('afternoon planning uses tomorrow overnight replacement cost without chargi
   assert.ok(plan.intervals.slice(0, 57).every(
     interval => interval.workMode === plan.intervals[57].workMode
   ));
+});
+
+test('afternoon schedule log includes the next-day replacement price', () => {
+  const { context, logs } = createScheduleContext();
+
+  context.syncFoxESSForAfternoon();
+
+  assert.match(logs[0], /next-day replacement 0\.1000 EUR\/kWh/);
 });
 
 test('negative wholesale price with non-negative all-in price does not force charge', () => {
@@ -892,7 +902,7 @@ test('the schedule log still says no top-up is scheduled for a full battery', ()
   assert.equal(writes[0].groups[0].extraParam.minSocOnGrid, 10);
   assert.match(logs[0], /morning discharge threshold 0\.3250 EUR\/kWh/);
   assert.match(logs[0], /after-17:00 threshold 0\.3291 EUR\/kWh/);
-  assert.match(logs[0], /midday top-up not scheduled\.$/);
+  assert.match(logs[0], /midday top-up not scheduled; next-day replacement not applicable\.$/);
 
   properties.FOX_MIN_SOC_ON_GRID = '20';
   context.updateFoxChargeSchedule(true);

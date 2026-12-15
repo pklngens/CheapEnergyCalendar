@@ -118,6 +118,10 @@ while older Fox ESS inverters may be limited to 8 or 10 groups. Run
 `test-foxess-scheduler-get.ps1` to check the value reported by your specific
 inverter.
 
+After a successful update, the schedule log includes a `next-day replacement`
+value. The 14:30 run reports tomorrow's cheapest overnight charging-window
+average to four decimal places in EUR/kWh; other runs report `not applicable`.
+
 The estimated 60%-of-full-charge top-up in the 23:00 plan is evaluated
 independently of the 85% primary-charge skip. The 10:15 re-evaluation instead
 uses live SoC and may calculate zero required quarters. At or above 85%, it
