@@ -74,7 +74,9 @@ function createScheduleContext({
   soc = 40,
   priceOptions = { overnight: 0.10, midday: 0.60, evening: 0.15 },
   propertyValues = {},
-  enableError = null
+  enableError = null,
+  tomorrowPriceError = null,
+  onFetchPrices = () => {}
 } = {}) {
   const properties = {
     FOX_API_KEY: 'test-key',
@@ -117,7 +119,13 @@ function createScheduleContext({
   context.getFoxBatteryTimeZone = () => 'UTC';
   context.getFoxTodayBounds = () => ({ date: '2026-11-25', start: weekday });
   context.getFoxTomorrowBounds = () => ({ date: '2026-11-26', start: weekday });
-  context.fetchFoxEnergyZeroPrices = () => prices;
+  context.fetchFoxEnergyZeroPrices = dayBounds => {
+    onFetchPrices(dayBounds);
+    if (dayBounds.date === '2026-11-26' && tomorrowPriceError) {
+      throw tomorrowPriceError;
+    }
+    return prices;
+  };
   context.getFoxBatterySoc = () => soc;
   context.foxApiPost = (endpoint, apiKey, payload) => {
     if (endpoint === '/op/v3/device/scheduler/get') {
@@ -570,6 +578,33 @@ test('midday re-evaluation collapses elapsed volatile intervals into one leading
   );
 });
 
+test('afternoon planning uses tomorrow overnight replacement cost without charging', () => {
+  const context = createScriptContext();
+  const prices = createPrices(weekday, {
+    overnight: 0.25,
+    midday: 0.60,
+    evening: 0.20
+  });
+  const replacementPrices = createPrices(weekday, { overnight: 0.05 });
+  const notBefore = new Date(weekday.getTime() + (14 * 60 + 15) * 60 * 1000);
+  const plan = createPlan(context, prices, 50, weekday, false, {
+    afternoonOnly: true,
+    notBefore,
+    replacementPrices
+  });
+
+  assert.equal(plan.middayTopUpScheduled, false);
+  assert.equal(plan.middayWindow, null);
+  assertPrice(plan.eveningDischargePrice, Math.max(
+    0.05 / 0.85 + 0.03 + 0.005,
+    0.20 * 0.85
+  ));
+  assert.ok(plan.intervals.every(interval => interval.workMode !== 'ForceCharge'));
+  assert.ok(plan.intervals.slice(0, 57).every(
+    interval => interval.workMode === plan.intervals[57].workMode
+  ));
+});
+
 test('negative wholesale price with non-negative all-in price does not force charge', () => {
   const context = createScriptContext();
   const prices = createPrices(weekday);
@@ -924,7 +959,14 @@ test('a missing or invalid battery capacity rejects the schedule update', () => 
 test('schedule failures send optional email without masking the original error', () => {
   const cases = [
     { middayOnly: true, mode: 'midday', date: '2026-11-25', mailFails: false },
-    { middayOnly: false, mode: 'tomorrow', date: '2026-11-26', mailFails: true }
+    { middayOnly: false, mode: 'tomorrow', date: '2026-11-26', mailFails: true },
+    {
+      middayOnly: false,
+      afternoonOnly: true,
+      mode: 'afternoon',
+      date: '2026-11-25',
+      mailFails: false
+    }
   ];
 
   cases.forEach(testCase => {
@@ -962,7 +1004,10 @@ test('schedule failures send optional email without masking the original error',
     context.getFoxTomorrowBounds = () => ({ date: '2026-11-26' });
 
     assert.throws(
-      () => context.updateFoxChargeSchedule(testCase.middayOnly),
+      () => context.updateFoxChargeSchedule(
+        testCase.middayOnly,
+        testCase.afternoonOnly
+      ),
       /FOX_BATTERY_CAPACITY_WH must be set .* positive finite number/
     );
     assert.equal(emails.length, 1);
@@ -978,6 +1023,79 @@ test('schedule failures send optional email without masking the original error',
       assert.match(logs[0], /Could not send the Fox ESS failure notification email/);
     }
   });
+});
+
+test('afternoon run skips cleanly when tomorrow prices are unpublished', () => {
+  const fetchedDates = [];
+  const emails = [];
+  const logs = [];
+  const unavailableError = new Error(
+    'EnergyZero has not yet published all prices for 2026-11-26; ' +
+    'the Fox ESS schedule was not updated.'
+  );
+  const setup = createScheduleContext({
+    propertyValues: { ALERT_EMAIL: 'alerts@example.test' },
+    tomorrowPriceError: unavailableError,
+    onFetchPrices: dayBounds => fetchedDates.push(dayBounds.date)
+  });
+  setup.context.MailApp = {
+    sendEmail: (...args) => emails.push(args)
+  };
+  setup.context.Logger = { log: message => logs.push(message) };
+
+  assert.doesNotThrow(() => setup.context.syncFoxESSForAfternoon());
+
+  assert.deepEqual(fetchedDates, ['2026-11-25', '2026-11-26']);
+  assert.deepEqual(setup.writes, []);
+  assert.deepEqual(emails, []);
+  assert.match(logs[0], /Warning: EnergyZero has not yet published all prices/);
+});
+
+test('afternoon trigger replaces old afternoon handlers and installs at 14:30', () => {
+  const deleted = [];
+  const created = [];
+  const trigger = handler => ({ getHandlerFunction: () => handler });
+  const existing = [trigger('syncFoxESSForAfternoon'), trigger('unrelatedHandler')];
+  const context = createScriptContext({
+    ScriptApp: {
+      getProjectTriggers: () => existing,
+      deleteTrigger: item => deleted.push(item.getHandlerFunction()),
+      newTrigger: handler => {
+        const schedule = { handler };
+        created.push(schedule);
+        const builder = {
+          timeBased: () => builder,
+          everyDays: () => builder,
+          atHour: hour => { schedule.hour = hour; return builder; },
+          nearMinute: minute => { schedule.minute = minute; return builder; },
+          inTimezone: zone => { schedule.zone = zone; return builder; },
+          create: () => schedule
+        };
+        return builder;
+      }
+    },
+    Logger: { log: () => {} }
+  });
+  context.getFoxBatteryTimeZone = () => 'Europe/Amsterdam';
+
+  context.installFoxBatteryTrigger();
+
+  assert.deepEqual(deleted, ['syncFoxESSForAfternoon']);
+  assert.ok(created.some(schedule =>
+    schedule.handler === 'syncFoxESSForMidday' &&
+    schedule.hour === 10 &&
+    schedule.minute === 15
+  ));
+  assert.ok(created.some(schedule =>
+    schedule.handler === 'syncFoxESSForTomorrow' &&
+    schedule.hour === 23
+  ));
+  assert.ok(created.some(schedule =>
+    schedule.handler === 'syncFoxESSForAfternoon' &&
+    schedule.hour === 14 &&
+    schedule.minute === 30 &&
+    schedule.zone === 'Europe/Amsterdam'
+  ));
 });
 
 test('authorizeAndTestAlert sends a test email to the configured recipient', () => {

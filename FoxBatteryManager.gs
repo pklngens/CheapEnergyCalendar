@@ -1,5 +1,6 @@
 const FOX_SYNC_TRIGGER_HOUR = 23;
 const FOX_MIDDAY_TRIGGER_HOUR = 10;
+const FOX_AFTERNOON_TRIGGER_HOUR = 14;
 const FOX_BASE_URL = 'https://www.foxesscloud.com';
 const FOX_PRICE_API_URL = 'https://public.api.energyzero.nl/public/v1/prices';
 const FOX_PRICE_INTERVAL_MINUTES = 15;
@@ -76,6 +77,11 @@ const FOX_MESSAGES = {
     triggerSet: 'Fox ESS battery trigger set for approximately {hour}:00 ({timeZone}).',
     middayTriggerSet:
       'Fox ESS midday battery trigger set for approximately {time} ({timeZone}).',
+    afternoonTriggerSet:
+      'Fox ESS afternoon battery trigger set for approximately {time} ({timeZone}).',
+    afternoonPricesUnavailable:
+      'Warning: EnergyZero has not yet published all prices for {date}; ' +
+      'skipping the Fox ESS afternoon schedule update.',
     alertTestEmailSent: 'Sent test alert email to {email}.',
     alertTestEmailSkipped:
       'Script authorization is complete. No test email was sent because ALERT_EMAIL is unset.',
@@ -98,14 +104,15 @@ const FOX_MESSAGES = {
 };
 
 /**
- * Run once to install or reinstall the daily Fox ESS battery trigger.
+ * Run once to install or reinstall the daily Fox ESS battery triggers.
  */
 function installFoxBatteryTrigger() {
   const timeZone = getFoxBatteryTimeZone();
   const targetHandlers = [
     'syncFoxESSForTomorrow',
     'syncFoxESSVoorMorgen',
-    'syncFoxESSForMidday'
+    'syncFoxESSForMidday',
+    'syncFoxESSForAfternoon'
   ];
 
   ScriptApp.getProjectTriggers()
@@ -127,12 +134,24 @@ function installFoxBatteryTrigger() {
     .inTimezone(timeZone)
     .create();
 
+  ScriptApp.newTrigger('syncFoxESSForAfternoon')
+    .timeBased()
+    .everyDays(1)
+    .atHour(FOX_AFTERNOON_TRIGGER_HOUR)
+    .nearMinute(30)
+    .inTimezone(timeZone)
+    .create();
+
   Logger.log(formatFoxMessage(FOX_MESSAGES.LOG_messages.triggerSet, {
     hour: FOX_SYNC_TRIGGER_HOUR,
     timeZone: timeZone
   }));
   Logger.log(formatFoxMessage(FOX_MESSAGES.LOG_messages.middayTriggerSet, {
     time: `${FOX_MIDDAY_TRIGGER_HOUR}:15`,
+    timeZone: timeZone
+  }));
+  Logger.log(formatFoxMessage(FOX_MESSAGES.LOG_messages.afternoonTriggerSet, {
+    time: `${FOX_AFTERNOON_TRIGGER_HOUR}:30`,
     timeZone: timeZone
   }));
 }
@@ -171,6 +190,13 @@ function syncFoxESSForTomorrow() {
  */
 function syncFoxESSForMidday() {
   updateFoxChargeSchedule(true);
+}
+
+/**
+ * Runs around 14:30 to re-evaluate tonight using tomorrow's overnight prices.
+ */
+function syncFoxESSForAfternoon() {
+  updateFoxChargeSchedule(false, true);
 }
 
 function getFoxBatteryTimeZone() {
@@ -509,6 +535,7 @@ function getFoxStoredChargePrice(scriptProperties) {
 function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options) {
   const planOptions = options || {};
   const middayOnly = planOptions.middayOnly === true;
+  const afternoonOnly = planOptions.afternoonOnly === true;
   const storedChargePrice = parseFoxStoredChargePrice(
     planOptions.storedChargePrice === undefined ? null : planOptions.storedChargePrice
   );
@@ -535,7 +562,8 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
       (batteryCapacityWh * ((100 - currentSoc) / 100)) /
       (forcePowerWatts * chargeEfficiency * (FOX_PRICE_INTERVAL_MINUTES / 60))
     );
-  const primaryChargeScheduled = !middayOnly && requiredQuarters > 0;
+  const primaryChargeScheduled =
+    !middayOnly && !afternoonOnly && requiredQuarters > 0;
   // When charging is skipped, use a hypothetical overnight window as a reference.
   const referenceQuarters = requiredQuarters || Math.max(fullChargeQuarters, 1);
   const overnightWindow = findCheapestPriceWindow(
@@ -545,9 +573,11 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
     0,
     7
   );
-  const middayQuarterCount = middayOnly
-    ? requiredQuarters
-    : Math.max(1, Math.ceil(fullChargeQuarters * 0.6));
+  const middayQuarterCount = afternoonOnly
+    ? 0
+    : middayOnly
+      ? requiredQuarters
+      : Math.max(1, Math.ceil(fullChargeQuarters * 0.6));
   const middayWindow = middayQuarterCount > 0
     ? findCheapestPriceWindow(
       prices,
@@ -580,6 +610,15 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
       storedChargePrice !== null
     ? Math.max(overnightWindow.averagePrice, storedChargePrice)
     : overnightWindow.averagePrice;
+  const replacementWindow = afternoonOnly && Array.isArray(planOptions.replacementPrices)
+    ? findCheapestPriceWindow(
+      planOptions.replacementPrices,
+      referenceQuarters,
+      timeZone,
+      0,
+      7
+    )
+    : null;
   const morningEffectiveRef = Math.max(effectiveOvernightReference, 0);
   const morningMultiplier = hasFullMiddayCharge
     ? FOX_MIDDAY_TOPUP_MORNING_MULTIPLIER
@@ -597,7 +636,9 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
     : baseMorningThreshold;
   const eveningReferencePrice = hasFullMiddayCharge
     ? middayWindow.averagePrice
-    : effectiveOvernightReference;
+    : replacementWindow
+      ? Math.min(effectiveOvernightReference, replacementWindow.averagePrice)
+      : effectiveOvernightReference;
   const effectiveEveningRef = Math.max(eveningReferencePrice, 0);
   // Cover round-trip inverter losses, battery wear, and minimum net profit.
   const baseEveningThreshold =
@@ -661,7 +702,7 @@ function createFoxBatteryPlan(prices, currentSoc, timeZone, targetDate, options)
     }
   }
 
-  if (middayOnly && planOptions.notBefore) {
+  if ((middayOnly || afternoonOnly) && planOptions.notBefore) {
     const firstActiveInterval = intervals.find(
       interval => interval.end > planOptions.notBefore
     );
@@ -821,7 +862,7 @@ function mergeFoxScheduleGroups(intervals, scheduleValues, timeZone) {
   });
 }
 
-function updateFoxChargeSchedule(middayOnly) {
+function updateFoxChargeSchedule(middayOnly, afternoonOnly) {
   let lock;
   let lockAcquired = false;
   try {
@@ -831,10 +872,10 @@ function updateFoxChargeSchedule(middayOnly) {
       return;
     }
     lockAcquired = true;
-    updateFoxChargeScheduleLocked(middayOnly);
+    updateFoxChargeScheduleLocked(middayOnly, afternoonOnly === true);
   } catch (error) {
     try {
-      sendFoxScheduleFailureEmail(middayOnly, error);
+      sendFoxScheduleFailureEmail(middayOnly, afternoonOnly === true, error);
     } catch (notificationError) {
       Logger.log(formatFoxMessage(
         FOX_MESSAGES.LOG_messages.failureNotificationFailed,
@@ -849,17 +890,17 @@ function updateFoxChargeSchedule(middayOnly) {
   }
 }
 
-function sendFoxScheduleFailureEmail(middayOnly, error) {
+function sendFoxScheduleFailureEmail(middayOnly, afternoonOnly, error) {
   const alertEmail = PropertiesService.getScriptProperties().getProperty('ALERT_EMAIL');
   if (typeof alertEmail !== 'string' || alertEmail.trim() === '') {
     return;
   }
 
-  const mode = middayOnly ? 'midday' : 'tomorrow';
+  const mode = afternoonOnly ? 'afternoon' : middayOnly ? 'midday' : 'tomorrow';
   let targetDate = 'unavailable';
   try {
     const timeZone = getFoxBatteryTimeZone();
-    const targetDay = middayOnly
+    const targetDay = middayOnly || afternoonOnly
       ? getFoxTodayBounds(timeZone)
       : getFoxTomorrowBounds(timeZone);
     targetDate = targetDay.date;
@@ -884,7 +925,7 @@ function sendFoxScheduleFailureEmail(middayOnly, error) {
   }
 }
 
-function updateFoxChargeScheduleLocked(middayOnly) {
+function updateFoxChargeScheduleLocked(middayOnly, afternoonOnly) {
   const timeZone = getFoxBatteryTimeZone();
   const scriptProperties = PropertiesService.getScriptProperties();
   const apiKey = scriptProperties.getProperty('FOX_API_KEY');
@@ -918,12 +959,35 @@ function updateFoxChargeScheduleLocked(middayOnly) {
     maxSoc: 100
   };
 
-  const targetDay = middayOnly
+  const targetDay = middayOnly || afternoonOnly
     ? getFoxTodayBounds(timeZone)
     : getFoxTomorrowBounds(timeZone);
   const rawPrices = fetchFoxEnergyZeroPrices(targetDay);
   const consumerPrices = applyFoxConsumerPrices(rawPrices, scriptProperties);
   const prices = validateFoxSchedulerIntervals(consumerPrices, timeZone);
+  let replacementPrices;
+  if (afternoonOnly) {
+    const tomorrowDay = getFoxTomorrowBounds(timeZone);
+    try {
+      const rawTomorrowPrices = fetchFoxEnergyZeroPrices(tomorrowDay);
+      replacementPrices = validateFoxSchedulerIntervals(
+        applyFoxConsumerPrices(rawTomorrowPrices, scriptProperties),
+        timeZone
+      );
+    } catch (error) {
+      const unpublishedPrefix =
+        FOX_MESSAGES.ERROR_MESSAGES.energyZeroNotPublished.split('{date}')[0];
+      if (error && typeof error.message === 'string' &&
+          error.message.startsWith(unpublishedPrefix)) {
+        Logger.log(formatFoxMessage(
+          FOX_MESSAGES.LOG_messages.afternoonPricesUnavailable,
+          { date: tomorrowDay.date }
+        ));
+        return;
+      }
+      throw error;
+    }
+  }
   const currentSoc = getFoxBatterySoc(apiKey, deviceSN);
   let storedChargePrice;
   if (currentSoc <= minSocOnGrid + 5) {
@@ -939,7 +1003,9 @@ function updateFoxChargeScheduleLocked(middayOnly) {
     targetDay.start,
     {
       middayOnly: middayOnly,
-      notBefore: middayOnly ? new Date() : undefined,
+      afternoonOnly: afternoonOnly,
+      notBefore: middayOnly || afternoonOnly ? new Date() : undefined,
+      replacementPrices: replacementPrices,
       minSocOnGrid: minSocOnGrid,
       batteryCapacityWh: batteryCapacityWh,
       forcePowerWatts: forcePowerWatts,
