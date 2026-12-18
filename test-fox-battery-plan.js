@@ -70,6 +70,18 @@ function assertPrice(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 1e-10, `Expected ${expected}, got ${actual}`);
 }
 
+function energyChartsResponse(start, end, intervalSeconds, price = 100, count = Infinity) {
+  const unix_seconds = [];
+  const prices = [];
+  for (let timestamp = start.getTime() / 1000;
+       timestamp < end.getTime() / 1000 && unix_seconds.length < count;
+       timestamp += intervalSeconds) {
+    unix_seconds.push(timestamp);
+    prices.push(price);
+  }
+  return JSON.stringify({ unix_seconds, price: prices, unit: 'EUR / MWh' });
+}
+
 function createScheduleContext({
   soc = 40,
   priceOptions = { overnight: 0.10, midday: 0.60, evening: 0.15 },
@@ -116,6 +128,7 @@ function createScheduleContext({
     },
     Logger: { log: message => logs.push(message) }
   });
+  const actualEnergyZeroPriceFetcher = context.fetchFoxEnergyZeroPrices;
   context.getFoxBatteryTimeZone = () => 'UTC';
   context.getFoxTodayBounds = () => ({ date: '2026-11-25', start: weekday });
   context.getFoxTomorrowBounds = () => ({ date: '2026-11-26', start: weekday });
@@ -141,7 +154,15 @@ function createScheduleContext({
     writes.push(payload);
     return {};
   };
-  return { context, properties, propertyOperations, writes, logs, prices };
+  return {
+    context,
+    properties,
+    propertyOperations,
+    writes,
+    logs,
+    prices,
+    actualEnergyZeroPriceFetcher
+  };
 }
 
 test('stored charge prices are parsed as finite numbers, including negative values', () => {
@@ -1035,13 +1056,15 @@ test('schedule failures send optional email without masking the original error',
   });
 });
 
-test('afternoon run skips cleanly when tomorrow prices are unpublished', () => {
+test('afternoon run retries cleanly when both sources lack tomorrow prices', () => {
   const fetchedDates = [];
   const emails = [];
   const logs = [];
+  const createdTriggers = [];
+  let nextTriggerId = 1;
   const unavailableError = new Error(
     'EnergyZero has not yet published all prices for 2026-11-26; ' +
-    'the Fox ESS schedule was not updated.'
+    'the Fox ESS schedule was not updated. Energy-Charts fallback also failed: no content available.'
   );
   const setup = createScheduleContext({
     propertyValues: { ALERT_EMAIL: 'alerts@example.test' },
@@ -1052,13 +1075,98 @@ test('afternoon run skips cleanly when tomorrow prices are unpublished', () => {
     sendEmail: (...args) => emails.push(args)
   };
   setup.context.Logger = { log: message => logs.push(message) };
+  setup.context.ScriptApp = {
+    getProjectTriggers: () => createdTriggers,
+    deleteTrigger: trigger => {
+      const index = createdTriggers.indexOf(trigger);
+      if (index >= 0) {
+        createdTriggers.splice(index, 1);
+      }
+    },
+    newTrigger: handler => {
+      const trigger = {
+        handler,
+        getUniqueId: () => trigger.id
+      };
+      const builder = {
+        timeBased: () => builder,
+        after: delay => { trigger.delay = delay; return builder; },
+        create: () => {
+          trigger.id = `retry-${nextTriggerId++}`;
+          createdTriggers.push(trigger);
+          return trigger;
+        }
+      };
+      return builder;
+    }
+  };
 
   assert.doesNotThrow(() => setup.context.syncFoxESSForAfternoon());
 
   assert.deepEqual(fetchedDates, ['2026-11-25', '2026-11-26']);
   assert.deepEqual(setup.writes, []);
   assert.deepEqual(emails, []);
-  assert.match(logs[0], /Warning: EnergyZero has not yet published all prices/);
+  assert.ok(createdTriggers.some(trigger =>
+    trigger.handler === 'retryFoxESSAfternoonPrices' &&
+    trigger.delay === 10 * 60 * 1000
+  ));
+  const retryState = JSON.parse(setup.properties.FOX_AFTERNOON_PRICE_RETRY_STATE);
+  assert.ok(retryState.deadline - Date.now() > 2 * 60 * 60 * 1000);
+  assert.ok(retryState.deadline - Date.now() <= 3 * 60 * 60 * 1000);
+  assert.ok(logs.some(message =>
+    /Warning: EnergyZero has not yet published all prices/.test(message)
+  ));
+  assert.ok(logs.some(message =>
+    /retrying the Fox ESS afternoon update in approximately 10 minutes/.test(message)
+  ));
+});
+
+test('afternoon retry expiry clears its pending trigger and retry state', () => {
+  const setup = createScheduleContext({
+    propertyValues: {
+      FOX_AFTERNOON_PRICE_RETRY_STATE: JSON.stringify({
+        date: '2026-11-26',
+        deadline: 0,
+        triggerId: 'expired-retry'
+      })
+    }
+  });
+  const trigger = { getUniqueId: () => 'expired-retry' };
+  const deleted = [];
+  setup.context.ScriptApp = {
+    getProjectTriggers: () => [trigger],
+    deleteTrigger: item => deleted.push(item)
+  };
+
+  setup.context.retryFoxESSAfternoonPrices();
+
+  assert.deepEqual(deleted, [trigger]);
+  assert.equal(setup.properties.FOX_AFTERNOON_PRICE_RETRY_STATE, undefined);
+  assert.equal(setup.writes.length, 0);
+});
+
+test('afternoon retry state clears when tomorrow prices are published', () => {
+  const setup = createScheduleContext({
+    propertyValues: {
+      FOX_AFTERNOON_PRICE_RETRY_STATE: JSON.stringify({
+        date: '2026-11-26',
+        deadline: Date.now() + 60 * 60 * 1000,
+        triggerId: 'pending-retry'
+      })
+    }
+  });
+  const trigger = { getUniqueId: () => 'pending-retry' };
+  const deleted = [];
+  setup.context.ScriptApp = {
+    getProjectTriggers: () => [trigger],
+    deleteTrigger: item => deleted.push(item)
+  };
+
+  setup.context.syncFoxESSForAfternoon();
+
+  assert.deepEqual(deleted, [trigger]);
+  assert.equal(setup.properties.FOX_AFTERNOON_PRICE_RETRY_STATE, undefined);
+  assert.equal(setup.writes.length, 1);
 });
 
 test('afternoon trigger replaces old afternoon handlers and installs at 16:00', () => {
@@ -1067,6 +1175,12 @@ test('afternoon trigger replaces old afternoon handlers and installs at 16:00', 
   const trigger = handler => ({ getHandlerFunction: () => handler });
   const existing = [trigger('syncFoxESSForAfternoon'), trigger('unrelatedHandler')];
   const context = createScriptContext({
+    PropertiesService: {
+      getScriptProperties: () => ({
+        getProperty: () => null,
+        deleteProperty: () => {}
+      })
+    },
     ScriptApp: {
       getProjectTriggers: () => existing,
       deleteTrigger: item => deleted.push(item.getHandlerFunction()),
@@ -1177,6 +1291,47 @@ test('a locked schedule update logs a warning and returns without processing', (
   assert.match(logs[0], /Warning: Fox ESS schedule update skipped/);
 });
 
+test('a locked afternoon retry schedules another retry within the original window', () => {
+  const setup = createScheduleContext({
+    propertyValues: {
+      FOX_AFTERNOON_PRICE_RETRY_STATE: JSON.stringify({
+        date: '2026-11-26',
+        deadline: Date.now() + 30 * 60 * 1000,
+        triggerId: 'already-fired'
+      })
+    }
+  });
+  const createdTriggers = [];
+  setup.context.LockService = {
+    getScriptLock: () => ({ tryLock: () => false })
+  };
+  setup.context.ScriptApp = {
+    getProjectTriggers: () => createdTriggers,
+    newTrigger: handler => {
+      const trigger = {
+        handler,
+        getUniqueId: () => trigger.id
+      };
+      const builder = {
+        timeBased: () => builder,
+        after: delay => { trigger.delay = delay; return builder; },
+        create: () => {
+          trigger.id = 'next-retry';
+          createdTriggers.push(trigger);
+          return trigger;
+        }
+      };
+      return builder;
+    }
+  };
+
+  setup.context.updateFoxChargeSchedule(false, true);
+
+  assert.equal(createdTriggers.length, 1);
+  assert.equal(createdTriggers[0].handler, 'retryFoxESSAfternoonPrices');
+  assert.equal(createdTriggers[0].delay, 10 * 60 * 1000);
+});
+
 test('the script lock is released when schedule processing throws', () => {
   let lockReleased = false;
   const context = createScriptContext({
@@ -1199,6 +1354,295 @@ test('the script lock is released when schedule processing throws', () => {
 
   assert.throws(() => context.updateFoxChargeSchedule(false), /test failure/);
   assert.equal(lockReleased, true);
+});
+
+function makePriceApiResponse(status, body) {
+  return {
+    getResponseCode: () => status,
+    getContentText: () => typeof body === 'string' ? body : JSON.stringify(body)
+  };
+}
+
+function createEnergyChartsFetchContext({
+  energyZeroResponse,
+  energyChartsResponse,
+  sleep = () => {}
+}) {
+  const requests = [];
+  const logs = [];
+  const context = createScriptContext({
+    UrlFetchApp: {
+      fetch: url => {
+        requests.push(url);
+        return url.startsWith('https://public.api.energyzero.nl/')
+          ? energyZeroResponse
+          : energyChartsResponse;
+      }
+    },
+    Utilities: { sleep },
+    Logger: { log: message => logs.push(message) }
+  });
+  return { context, requests, logs };
+}
+
+function makeEnergyZeroPrices(start, count = 96) {
+  return {
+    base: Array.from({ length: count }, (_, index) => {
+      const intervalStart = new Date(start.getTime() + index * 15 * 60 * 1000);
+      return {
+        start: intervalStart.toISOString(),
+        end: new Date(intervalStart.getTime() + 15 * 60 * 1000).toISOString(),
+        price: { value: '0.2' }
+      };
+    })
+  };
+}
+
+test('Fox fetch falls back from an unpublished EnergyZero day and converts EUR/MWh', () => {
+  const start = new Date('2026-12-19T00:00:00.000Z');
+  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+  const setup = createEnergyChartsFetchContext({
+    energyZeroResponse: makePriceApiResponse(
+      404,
+      'prices do not span the whole requested date'
+    ),
+    energyChartsResponse: makePriceApiResponse(
+      200,
+      energyChartsResponse(start, end, 900, 123.45)
+    )
+  });
+
+  const intervals = setup.context.fetchFoxEnergyZeroPrices({
+    date: '2026-12-19',
+    apiDate: '19-12-2026',
+    start,
+    end
+  });
+
+  assert.equal(setup.requests.length, 2);
+  assert.ok(setup.requests[0].startsWith('https://public.api.energyzero.nl/'));
+  assert.ok(setup.requests[1].startsWith('https://api.energy-charts.info/price?bzn=NL'));
+  assert.equal(intervals.length, 96);
+  assert.equal(intervals[0].price, 0.12345);
+  assert.equal(intervals[95].end.getTime(), end.getTime());
+  assert.ok(setup.logs.some(message =>
+    /fetched fallback prices from Energy-Charts/.test(message)
+  ));
+});
+
+test('Fox fetch expands hourly Energy-Charts values into 15-minute intervals', () => {
+  const start = new Date('2026-12-19T00:00:00.000Z');
+  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+  const setup = createEnergyChartsFetchContext({
+    energyZeroResponse: makePriceApiResponse(
+      404,
+      'prices do not span the whole requested date'
+    ),
+    energyChartsResponse: makePriceApiResponse(
+      200,
+      energyChartsResponse(start, end, 3600, 100)
+    )
+  });
+
+  const intervals = setup.context.fetchFoxEnergyZeroPrices({
+    date: '2026-12-19',
+    apiDate: '19-12-2026',
+    start,
+    end
+  });
+
+  assert.equal(intervals.length, 96);
+  assert.equal(intervals[0].price, 0.1);
+  assert.equal(intervals[1].start.getTime(), intervals[0].end.getTime());
+});
+
+test('Fox hourly fallback covers the full 25-hour autumn clock-change day', () => {
+  const start = new Date('2026-10-24T22:00:00.000Z');
+  const end = new Date('2026-10-25T23:00:00.000Z');
+  const setup = createEnergyChartsFetchContext({
+    energyZeroResponse: makePriceApiResponse(
+      404,
+      'prices do not span the whole requested date'
+    ),
+    energyChartsResponse: makePriceApiResponse(
+      200,
+      energyChartsResponse(start, end, 3600, 100)
+    )
+  });
+
+  const intervals = setup.context.fetchFoxEnergyZeroPrices({
+    date: '2026-10-25',
+    apiDate: '25-10-2026',
+    start,
+    end
+  });
+
+  assert.equal(intervals.length, 100);
+  assert.equal(intervals[0].start.getTime(), start.getTime());
+  assert.equal(intervals.at(-1).end.getTime(), end.getTime());
+});
+
+test('Fox fetch falls back when EnergyZero returns an incomplete day', () => {
+  const start = new Date('2026-12-19T00:00:00.000Z');
+  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+  const setup = createEnergyChartsFetchContext({
+    energyZeroResponse: makePriceApiResponse(200, makeEnergyZeroPrices(start, 95)),
+    energyChartsResponse: makePriceApiResponse(
+      200,
+      energyChartsResponse(start, end, 900, 100)
+    )
+  });
+
+  const intervals = setup.context.fetchFoxEnergyZeroPrices({
+    date: '2026-12-19',
+    apiDate: '19-12-2026',
+    start,
+    end
+  });
+
+  assert.equal(setup.requests.length, 2);
+  assert.equal(intervals.length, 96);
+});
+
+test('Fox fetch rejects an incomplete Energy-Charts fallback day', () => {
+  const start = new Date('2026-12-19T00:00:00.000Z');
+  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+  const setup = createEnergyChartsFetchContext({
+    energyZeroResponse: makePriceApiResponse(
+      404,
+      'prices do not span the whole requested date'
+    ),
+    energyChartsResponse: makePriceApiResponse(
+      200,
+      energyChartsResponse(start, end, 900, 100, 95)
+    )
+  });
+
+  assert.throws(
+    () => setup.context.fetchFoxEnergyZeroPrices({
+      date: '2026-12-19',
+      apiDate: '19-12-2026',
+      start,
+      end
+    }),
+    /Energy-Charts API did not return a complete price day/
+  );
+});
+
+test('Fox fetch does not fall back for an EnergyZero server error', () => {
+  const attempts = [];
+  const setup = createEnergyChartsFetchContext({
+    energyZeroResponse: makePriceApiResponse(500, 'server error'),
+    energyChartsResponse: makePriceApiResponse(200, '{}')
+  });
+  setup.context.UrlFetchApp.fetch = url => {
+    attempts.push(url);
+    return makePriceApiResponse(500, 'server error');
+  };
+  const start = new Date('2026-12-19T00:00:00.000Z');
+
+  assert.throws(
+    () => setup.context.fetchFoxEnergyZeroPrices({
+      date: '2026-12-19',
+      apiDate: '19-12-2026',
+      start,
+      end: new Date(start.getTime() + 24 * 60 * 60 * 1000)
+    }),
+    /EnergyZero API returned HTTP 500/
+  );
+  assert.equal(attempts.length, 3);
+  assert.ok(attempts.every(url => url.startsWith('https://public.api.energyzero.nl/')));
+});
+
+test('Fox fetch reports both sources unavailable when the fallback also has no data', () => {
+  const setup = createEnergyChartsFetchContext({
+    energyZeroResponse: makePriceApiResponse(
+      404,
+      'prices do not span the whole requested date'
+    ),
+    energyChartsResponse: makePriceApiResponse(404, 'no content available')
+  });
+  const start = new Date('2026-12-19T00:00:00.000Z');
+
+  assert.throws(
+    () => setup.context.fetchFoxEnergyZeroPrices({
+      date: '2026-12-19',
+      apiDate: '19-12-2026',
+      start,
+      end: new Date(start.getTime() + 24 * 60 * 60 * 1000)
+    }),
+    error => {
+      assert.match(error.message, /EnergyZero has not yet published all prices/);
+      assert.match(error.message, /Energy-Charts fallback also failed/);
+      return true;
+    }
+  );
+  assert.equal(setup.requests.length, 2);
+});
+
+test('Fox afternoon schedules retry only after EnergyZero and Energy-Charts both fail', () => {
+  const setup = createScheduleContext();
+  const requests = [];
+  const createdTriggers = [];
+  const emails = [];
+  setup.context.fetchFoxEnergyZeroPrices = dayBounds => {
+    if (dayBounds.date === '2026-11-25') {
+      return setup.prices;
+    }
+    return setup.actualEnergyZeroPriceFetcher(dayBounds);
+  };
+  setup.context.getFoxTomorrowBounds = () => ({
+    date: '2026-11-26',
+    apiDate: '26-11-2026',
+    start: weekday,
+    end: new Date(weekday.getTime() + 24 * 60 * 60 * 1000)
+  });
+  setup.context.UrlFetchApp = {
+    fetch: url => {
+      requests.push(url);
+      return url.startsWith('https://public.api.energyzero.nl/')
+        ? makePriceApiResponse(404, 'prices do not span the whole requested date')
+        : makePriceApiResponse(404, 'no content available');
+    }
+  };
+  setup.context.ScriptApp = {
+    getProjectTriggers: () => createdTriggers,
+    deleteTrigger: trigger => {
+      const index = createdTriggers.indexOf(trigger);
+      if (index >= 0) {
+        createdTriggers.splice(index, 1);
+      }
+    },
+    newTrigger: handler => {
+      const trigger = {
+        handler,
+        getUniqueId: () => trigger.id
+      };
+      const builder = {
+        timeBased: () => builder,
+        after: delay => { trigger.delay = delay; return builder; },
+        create: () => {
+          trigger.id = 'fallback-retry';
+          createdTriggers.push(trigger);
+          return trigger;
+        }
+      };
+      return builder;
+    }
+  };
+  setup.context.MailApp = {
+    sendEmail: (...args) => emails.push(args)
+  };
+
+  setup.context.syncFoxESSForAfternoon();
+
+  assert.equal(requests.length, 2);
+  assert.ok(requests[0].startsWith('https://public.api.energyzero.nl/'));
+  assert.ok(requests[1].startsWith('https://api.energy-charts.info/price?bzn=NL'));
+  assert.equal(createdTriggers.length, 1);
+  assert.equal(createdTriggers[0].delay, 10 * 60 * 1000);
+  assert.equal(setup.writes.length, 0);
+  assert.deepEqual(emails, []);
 });
 
 test('fetchFoxWithRetry retries transient HTTP responses with exponential backoff', () => {

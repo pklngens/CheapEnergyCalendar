@@ -3,7 +3,13 @@ const FOX_MIDDAY_TRIGGER_HOUR = 10;
 const FOX_AFTERNOON_TRIGGER_HOUR = 16;
 const FOX_BASE_URL = 'https://www.foxesscloud.com';
 const FOX_PRICE_API_URL = 'https://public.api.energyzero.nl/public/v1/prices';
+const FOX_ENERGY_CHARTS_PRICE_API_URL = 'https://api.energy-charts.info/price';
+const FOX_ENERGY_CHARTS_BIDDING_ZONE = 'NL';
 const FOX_PRICE_INTERVAL_MINUTES = 15;
+const FOX_PRICE_RETRY_INTERVAL_MS = 10 * 60 * 1000;
+const FOX_PRICE_RETRY_WINDOW_MS = 3 * 60 * 60 * 1000;
+const FOX_AFTERNOON_RETRY_STATE_PROPERTY = 'FOX_AFTERNOON_PRICE_RETRY_STATE';
+const FOX_AFTERNOON_RETRY_HANDLER = 'retryFoxESSAfternoonPrices';
 const FOX_STORED_PRICE_PROPERTY = 'LAST_CHARGE_AVG_PRICE_EUR';
 const FOX_RETRYABLE_HTTP_STATUSES = [408, 429, 500, 502, 503, 504];
 // Compared against all-in consumer prices, including fees, taxes, and VAT.
@@ -40,6 +46,11 @@ const FOX_MESSAGES = {
     energyZeroIncompletePriceDay:
       'EnergyZero did not return a complete price day for {date}.',
     energyZeroNonContiguousIntervals: 'EnergyZero price intervals are not contiguous.',
+    energyChartsHttp: 'Energy-Charts API returned HTTP {status}: {responseText}',
+    energyChartsInvalidJson: 'Energy-Charts API returned invalid JSON: {responseText}',
+    energyChartsInvalidPrices: 'Energy-Charts API returned invalid price data.',
+    energyChartsIncompleteDay:
+      'Energy-Charts API did not return a complete price day for {date}.',
     invalidCurrentSoc: 'Fox ESS did not return a valid current SoC value.',
     invalidConsumerPriceProperty:
       '{propertyName} must be a non-negative finite number when configured.',
@@ -82,6 +93,16 @@ const FOX_MESSAGES = {
     afternoonPricesUnavailable:
       'Warning: EnergyZero has not yet published all prices for {date}; ' +
       'skipping the Fox ESS afternoon schedule update.',
+    afternoonPriceRetryScheduled:
+      'EnergyZero and Energy-Charts prices for {date} are unavailable; retrying the Fox ESS afternoon ' +
+      'update in approximately {minutes} minutes, for up to three hours.',
+    afternoonPriceRetryExpired:
+      'EnergyZero and Energy-Charts prices for {date} remained unavailable for three hours; ' +
+      'Fox ESS afternoon retries stopped.',
+    energyChartsFallbackSuccess:
+      'EnergyZero prices unavailable for {date}; fetched fallback prices from Energy-Charts.',
+    energyChartsFallbackFailed:
+      'EnergyZero prices unavailable for {date}; Energy-Charts fallback failed: {details}',
     alertTestEmailSent: 'Sent test alert email to {email}.',
     alertTestEmailSkipped:
       'Script authorization is complete. No test email was sent because ALERT_EMAIL is unset.',
@@ -112,12 +133,14 @@ function installFoxBatteryTrigger() {
     'syncFoxESSForTomorrow',
     'syncFoxESSVoorMorgen',
     'syncFoxESSForMidday',
-    'syncFoxESSForAfternoon'
+    'syncFoxESSForAfternoon',
+    FOX_AFTERNOON_RETRY_HANDLER
   ];
 
   ScriptApp.getProjectTriggers()
     .filter(trigger => targetHandlers.includes(trigger.getHandlerFunction()))
     .forEach(trigger => ScriptApp.deleteTrigger(trigger));
+  clearFoxAfternoonPriceRetry();
 
   ScriptApp.newTrigger('syncFoxESSForTomorrow')
     .timeBased()
@@ -197,6 +220,105 @@ function syncFoxESSForMidday() {
  */
 function syncFoxESSForAfternoon() {
   updateFoxChargeSchedule(false, true);
+}
+
+function retryFoxESSAfternoonPrices() {
+  const state = getFoxAfternoonPriceRetryState();
+  if (!state) {
+    return;
+  }
+  if (Date.now() >= state.deadline) {
+    stopFoxAfternoonPriceRetries(state.date);
+    return;
+  }
+  const timeZone = getFoxBatteryTimeZone();
+  if (getFoxTomorrowBounds(timeZone).date !== state.date) {
+    clearFoxAfternoonPriceRetry();
+    return;
+  }
+  syncFoxESSForAfternoon();
+}
+
+function getFoxAfternoonPriceRetryState() {
+  const rawState = PropertiesService.getScriptProperties()
+    .getProperty(FOX_AFTERNOON_RETRY_STATE_PROPERTY);
+  if (rawState === null) {
+    return null;
+  }
+  const state = JSON.parse(rawState);
+  if (!state || typeof state.date !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(state.date) ||
+      !Number.isFinite(state.deadline) ||
+      (state.triggerId !== null &&
+       (typeof state.triggerId !== 'string' || state.triggerId.length === 0))) {
+    throw new Error('Fox ESS afternoon price retry state is invalid.');
+  }
+  return state;
+}
+
+function scheduleFoxAfternoonPriceRetry(date) {
+  const scriptProperties = PropertiesService.getScriptProperties();
+  let state = getFoxAfternoonPriceRetryState();
+  if (state && state.date !== date) {
+    clearFoxAfternoonPriceRetry();
+    state = null;
+  }
+  if (!state) {
+    state = {
+      date: date,
+      deadline: Date.now() + FOX_PRICE_RETRY_WINDOW_MS,
+      triggerId: null
+    };
+  }
+
+  const now = Date.now();
+  if (now >= state.deadline) {
+    stopFoxAfternoonPriceRetries(date);
+    return;
+  }
+  if (state.triggerId && ScriptApp.getProjectTriggers()
+      .some(trigger => trigger.getUniqueId() === state.triggerId)) {
+    return;
+  }
+
+  const delayMs = Math.min(FOX_PRICE_RETRY_INTERVAL_MS, state.deadline - now);
+  const trigger = ScriptApp.newTrigger(FOX_AFTERNOON_RETRY_HANDLER)
+    .timeBased()
+    .after(delayMs)
+    .create();
+  state.triggerId = trigger.getUniqueId();
+  scriptProperties.setProperty(
+    FOX_AFTERNOON_RETRY_STATE_PROPERTY,
+    JSON.stringify(state)
+  );
+  Logger.log(formatFoxMessage(
+    FOX_MESSAGES.LOG_messages.afternoonPriceRetryScheduled,
+    { date: date, minutes: Math.ceil(delayMs / 60000) }
+  ));
+}
+
+function stopFoxAfternoonPriceRetries(date) {
+  clearFoxAfternoonPriceRetry();
+  Logger.log(formatFoxMessage(
+    FOX_MESSAGES.LOG_messages.afternoonPriceRetryExpired,
+    { date: date }
+  ));
+}
+
+function clearFoxAfternoonPriceRetry() {
+  const scriptProperties = PropertiesService.getScriptProperties();
+  const state = getFoxAfternoonPriceRetryState();
+  if (!state) {
+    return;
+  }
+  if (state.triggerId) {
+    const trigger = ScriptApp.getProjectTriggers()
+      .find(item => item.getUniqueId() === state.triggerId);
+    if (trigger) {
+      ScriptApp.deleteTrigger(trigger);
+    }
+  }
+  scriptProperties.deleteProperty(FOX_AFTERNOON_RETRY_STATE_PROPERTY);
 }
 
 function getFoxBatteryTimeZone() {
@@ -325,6 +447,39 @@ function fetchFoxWithRetry(url, options, maxAttempts = 3, baseDelayMs = 3000) {
 }
 
 function fetchFoxEnergyZeroPrices(dayBounds) {
+  try {
+    return fetchFoxEnergyZeroPricesFromEnergyZero(dayBounds);
+  } catch (energyZeroError) {
+    if (!isIncompleteFoxEnergyZeroError(energyZeroError)) {
+      throw energyZeroError;
+    }
+
+    try {
+      const intervals = fetchFoxEnergyChartsPrices(dayBounds);
+      Logger.log(formatFoxMessage(
+        FOX_MESSAGES.LOG_messages.energyChartsFallbackSuccess,
+        { date: dayBounds.date }
+      ));
+      return intervals;
+    } catch (energyChartsError) {
+      Logger.log(formatFoxMessage(
+        FOX_MESSAGES.LOG_messages.energyChartsFallbackFailed,
+        {
+          date: dayBounds.date,
+          details: energyChartsError.message || String(energyChartsError)
+        }
+      ));
+      throw new Error(
+        formatFoxMessage(FOX_MESSAGES.ERROR_MESSAGES.energyZeroNotPublished, {
+          date: dayBounds.date
+        }) +
+        ` Energy-Charts fallback also failed: ${energyChartsError.message || String(energyChartsError)}`
+      );
+    }
+  }
+}
+
+function fetchFoxEnergyZeroPricesFromEnergyZero(dayBounds) {
   const url =
     `${FOX_PRICE_API_URL}?energyType=ENERGY_TYPE_ELECTRICITY` +
     `&date=${encodeURIComponent(dayBounds.apiDate)}&interval=INTERVAL_QUARTER`;
@@ -395,6 +550,117 @@ function fetchFoxEnergyZeroPrices(dayBounds) {
     if (intervals[i].start.getTime() !== intervals[i - 1].end.getTime()) {
       throw new Error(FOX_MESSAGES.ERROR_MESSAGES.energyZeroNonContiguousIntervals);
     }
+  }
+  return intervals;
+}
+
+function isIncompleteFoxEnergyZeroError(error) {
+  const message = error && typeof error.message === 'string'
+    ? error.message
+    : '';
+  return message.startsWith(
+    FOX_MESSAGES.ERROR_MESSAGES.energyZeroNotPublished.split('{date}')[0]
+  ) || message.startsWith(
+    FOX_MESSAGES.ERROR_MESSAGES.energyZeroIncompletePriceDay.split('{date}')[0]
+  ) || message === FOX_MESSAGES.ERROR_MESSAGES.energyZeroNonContiguousIntervals;
+}
+
+function fetchFoxEnergyChartsPrices(dayBounds) {
+  const requestUrl =
+    `${FOX_ENERGY_CHARTS_PRICE_API_URL}?bzn=${encodeURIComponent(FOX_ENERGY_CHARTS_BIDDING_ZONE)}` +
+    `&start=${encodeURIComponent(dayBounds.start.toISOString())}` +
+    `&end=${encodeURIComponent(dayBounds.end.toISOString())}`;
+  const response = fetchFoxWithRetry(requestUrl, { muteHttpExceptions: true });
+  const responseText = response.getContentText();
+  if (response.getResponseCode() !== 200) {
+    throw new Error(formatFoxMessage(
+      FOX_MESSAGES.ERROR_MESSAGES.energyChartsHttp,
+      {
+        status: response.getResponseCode(),
+        responseText: responseText
+      }
+    ));
+  }
+
+  let priceData;
+  try {
+    priceData = JSON.parse(responseText);
+  } catch (error) {
+    throw new Error(formatFoxMessage(
+      FOX_MESSAGES.ERROR_MESSAGES.energyChartsInvalidJson,
+      { responseText: responseText }
+    ));
+  }
+  if (!priceData || !Array.isArray(priceData.unix_seconds) ||
+      !Array.isArray(priceData.price) ||
+      priceData.unix_seconds.length !== priceData.price.length) {
+    throw new Error(FOX_MESSAGES.ERROR_MESSAGES.energyChartsInvalidPrices);
+  }
+
+  const startMs = dayBounds.start.getTime();
+  const endMs = dayBounds.end.getTime();
+  const records = [];
+  priceData.unix_seconds.forEach((seconds, index) => {
+    if (!Number.isInteger(seconds)) {
+      throw new Error(FOX_MESSAGES.ERROR_MESSAGES.energyChartsInvalidPrices);
+    }
+    const start = new Date(seconds * 1000);
+    if (!Number.isFinite(start.getTime())) {
+      throw new Error(FOX_MESSAGES.ERROR_MESSAGES.energyChartsInvalidPrices);
+    }
+    if (start.getTime() < startMs || start.getTime() >= endMs) {
+      return;
+    }
+    const rawPrice = priceData.price[index];
+    if (typeof rawPrice !== 'number' || !Number.isFinite(rawPrice)) {
+      throw new Error(FOX_MESSAGES.ERROR_MESSAGES.energyChartsInvalidPrices);
+    }
+    records.push({ start: start, price: rawPrice / 1000 });
+  });
+  records.sort((left, right) => left.start.getTime() - right.start.getTime());
+
+  if (records.length < 2) {
+    throw new Error(formatFoxMessage(
+      FOX_MESSAGES.ERROR_MESSAGES.energyChartsIncompleteDay,
+      { date: dayBounds.date }
+    ));
+  }
+  const intervalMs = records[1].start.getTime() - records[0].start.getTime();
+  const dayDurationMs = endMs - startMs;
+  if ((intervalMs !== FOX_PRICE_INTERVAL_MINUTES * 60000 && intervalMs !== 60 * 60000) ||
+      !Number.isInteger(dayDurationMs / intervalMs) ||
+      records.length !== dayDurationMs / intervalMs ||
+      records[0].start.getTime() !== startMs ||
+      records[records.length - 1].start.getTime() + intervalMs !== endMs ||
+      records.some((record, index) => index > 0 &&
+        record.start.getTime() - records[index - 1].start.getTime() !== intervalMs)) {
+    throw new Error(formatFoxMessage(
+      FOX_MESSAGES.ERROR_MESSAGES.energyChartsIncompleteDay,
+      { date: dayBounds.date }
+    ));
+  }
+
+  const intervals = [];
+  records.forEach(record => {
+    const quarterCount = intervalMs / (FOX_PRICE_INTERVAL_MINUTES * 60000);
+    for (let quarter = 0; quarter < quarterCount; quarter++) {
+      const start = new Date(record.start.getTime() + quarter * FOX_PRICE_INTERVAL_MINUTES * 60000);
+      intervals.push({
+        start: start,
+        end: new Date(start.getTime() + FOX_PRICE_INTERVAL_MINUTES * 60000),
+        price: record.price
+      });
+    }
+  });
+  if (intervals.length !== dayDurationMs / (FOX_PRICE_INTERVAL_MINUTES * 60000) ||
+      intervals[0].start.getTime() !== startMs ||
+      intervals[intervals.length - 1].end.getTime() !== endMs ||
+      intervals.some((interval, index) => index > 0 &&
+        interval.start.getTime() !== intervals[index - 1].end.getTime())) {
+    throw new Error(formatFoxMessage(
+      FOX_MESSAGES.ERROR_MESSAGES.energyChartsIncompleteDay,
+      { date: dayBounds.date }
+    ));
   }
   return intervals;
 }
@@ -872,11 +1138,20 @@ function updateFoxChargeSchedule(middayOnly, afternoonOnly) {
     lock = LockService.getScriptLock();
     if (!lock.tryLock(30000)) {
       Logger.log(FOX_MESSAGES.LOG_messages.scheduleUpdateLocked);
+      if (afternoonOnly) {
+        const retryState = getFoxAfternoonPriceRetryState();
+        if (retryState) {
+          scheduleFoxAfternoonPriceRetry(retryState.date);
+        }
+      }
       return;
     }
     lockAcquired = true;
     updateFoxChargeScheduleLocked(middayOnly, afternoonOnly === true);
   } catch (error) {
+    if (afternoonOnly) {
+      clearFoxAfternoonPriceRetry();
+    }
     try {
       sendFoxScheduleFailureEmail(middayOnly, afternoonOnly === true, error);
     } catch (notificationError) {
@@ -982,14 +1257,17 @@ function updateFoxChargeScheduleLocked(middayOnly, afternoonOnly) {
         FOX_MESSAGES.ERROR_MESSAGES.energyZeroNotPublished.split('{date}')[0];
       if (error && typeof error.message === 'string' &&
           error.message.startsWith(unpublishedPrefix)) {
+        scheduleFoxAfternoonPriceRetry(tomorrowDay.date);
         Logger.log(formatFoxMessage(
           FOX_MESSAGES.LOG_messages.afternoonPricesUnavailable,
           { date: tomorrowDay.date }
         ));
         return;
       }
+      clearFoxAfternoonPriceRetry();
       throw error;
     }
+    clearFoxAfternoonPriceRetry();
   }
   const currentSoc = getFoxBatterySoc(apiKey, deviceSN);
   let storedChargePrice;
