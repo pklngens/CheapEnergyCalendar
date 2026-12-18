@@ -12,7 +12,7 @@ the API response and 15-minute intervals, keep only the requested Dutch day,
 average four intervals per hour, select the cheapest hours, then replace
 matching calendar events and create events for contiguous selected hours. The
 battery flow has three handlers: `syncFoxESSForMidday` at 10:15,
-`syncFoxESSForAfternoon` at 14:30, and `syncFoxESSForTomorrow` at 23:00.
+`syncFoxESSForAfternoon` at 16:00, and `syncFoxESSForTomorrow` at 23:00.
 `installCalendarTrigger` manages only the calendar handler, while
 `installFoxBatteryTrigger` manages all battery handlers.
 Keep the setup and behavior documented in `README.md` aligned with the scripts.
@@ -86,7 +86,7 @@ tests with `& 'C:\Program Files\nodejs\node.exe' --test test-fox-battery-plan.js
   80%-of-evening-average floor when no top-up is scheduled. Evening discharge
   uses `Math.max(referencePrice, 0) / 0.85 + 0.035`, with the midday window
   average only when its top-up is scheduled and the effective overnight
-  reference otherwise; retain the 85%-of-evening-average floor. In the 14:30
+  reference otherwise; retain the 85%-of-evening-average floor. In the 16:00
   afternoon run, use the lower of the effective overnight reference and
   tomorrow's cheapest 00:00-07:00 window average for the evening reference,
   while retaining the same efficiency, degradation, minimum-profit, and
@@ -127,7 +127,7 @@ tests with `& 'C:\Program Files\nodejs\node.exe' --test test-fox-battery-plan.js
   final group count against the device-reported `maxGroupCount` and do not write
   if it exceeds the limit.
 - Use epoch timestamps for interval continuity and hour grouping. The calendar
-  trigger runs at 16:00 and battery triggers run at 10:15, 14:30, and 23:00 in
+  trigger runs at 16:00 and battery triggers run at 10:15, 16:00, and 23:00 in
   `Europe/Amsterdam` to allow for price publication and overnight scheduling.
   The time zone comes from the `SCRIPT_TIME_ZONE` Script Property; reinstall
   both triggers after changing it. Avoid depending on the machine's local time

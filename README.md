@@ -87,7 +87,7 @@ The manager:
   | Before 16:00 on weekends | No midday top-up scheduled | Higher of 1.18 times the non-negative overnight reference or that reference plus 0.005 EUR/kWh, then add 0.03 EUR/kWh battery degradation |
   | From the evening start (17:00 weekdays, 16:00 weekends) | Midday top-up scheduled | Higher of the non-negative midday reference price divided by 0.85, plus 0.03 EUR/kWh battery degradation and 0.005 EUR/kWh minimum net profit, or 85% of the 17:00 to 20:00 average price |
   | From the evening start (17:00 weekdays, 16:00 weekends) | No midday top-up scheduled, including when SoC is at least 85% during the 10:15 re-evaluation | Higher of the non-negative overnight reference price divided by 0.85, plus 0.03 EUR/kWh battery degradation and 0.005 EUR/kWh minimum net profit, or 85% of the 17:00 to 20:00 average price |
-  | From the evening start during the 14:30 afternoon run | No midday top-up; tomorrow's overnight prices are available | Use the lower of the effective overnight reference and tomorrow's cheapest 00:00-07:00 charging-window average, then account for 0.85 round-trip efficiency, 0.03 EUR/kWh degradation, and 0.005 EUR/kWh minimum net profit; retain the 85% evening-average floor |
+  | From the evening start during the 16:00 afternoon run | No midday top-up; tomorrow's overnight prices are available | Use the lower of the effective overnight reference and tomorrow's cheapest 00:00-07:00 charging-window average, then account for 0.85 round-trip efficiency, 0.03 EUR/kWh degradation, and 0.005 EUR/kWh minimum net profit; retain the 85% evening-average floor |
 
   At or above the applicable threshold, the mode is **SelfUse**; below it,
   the mode is **Backup**. Scheduled charging intervals remain **ForceCharge**.
@@ -119,7 +119,7 @@ while older Fox ESS inverters may be limited to 8 or 10 groups. Run
 inverter.
 
 After a successful update, the schedule log includes a `next-day replacement`
-value. The 14:30 run reports tomorrow's cheapest overnight charging-window
+value. The 16:00 run reports tomorrow's cheapest overnight charging-window
 average to four decimal places in EUR/kWh; other runs report `not applicable`.
 
 The estimated 60%-of-full-charge top-up in the 23:00 plan is evaluated
@@ -129,17 +129,19 @@ does not schedule a midday top-up; the stricter no-top-up discharge thresholds
 still apply, and the log reports the top-up as not scheduled.
 An additional trigger runs around 10:15, reads live SoC, and re-evaluates
 today's cheapest qualifying charge window from 10:30 to 15:00. It updates the
-schedule for the rest of the day. The 14:30 afternoon trigger updates tonight's
+schedule for the rest of the day. The 16:00 afternoon trigger updates tonight's
 remaining schedule without scheduling a midday top-up. It uses tomorrow's
 cheapest overnight charging window as a replacement-cost reference, allowing
 discharge during tonight's peak when an overnight refill is economical. If
 EnergyZero has not published tomorrow's complete prices yet, the afternoon
 trigger logs a warning and leaves the schedule unchanged; the 23:00 trigger
-will plan tomorrow later. Elapsed intervals before either daytime trigger are
-collapsed into one leading mode matching the first active interval, conserving
-`maxGroupCount` schedule groups. Price windows use local clock times; on the
-autumn clock change, repeated quarter-hour prices are averaged by local time
-before planning so the schedule contains no duplicate clock slots.
+will plan tomorrow later. The afternoon trigger shares the calendar's 16:00
+run time so tomorrow's prices are more likely to be published before the
+replacement-cost calculation. Elapsed intervals before either daytime trigger
+are collapsed into one leading mode matching the first active interval,
+conserving `maxGroupCount` schedule groups. Price windows use local clock times;
+on the autumn clock change, repeated quarter-hour prices are averaged by local
+time before planning so the schedule contains no duplicate clock slots.
 
 `SelfUse` relies on the existing HomeWizard P1 zero-export setup. The battery
 manager does not communicate with the P1 meter.
@@ -164,7 +166,7 @@ flowchart TD
     L -- No --> N[Do not schedule midday top-up]
     J -- No --> O[Do not schedule midday top-up]
 
-    AA[14:30 afternoon update] --> AB{Tomorrow prices published?}
+    AA[16:00 afternoon update] --> AB{Tomorrow prices published?}
     AB -- No --> AC[Warn and leave schedule unchanged]
     AB -- Yes --> AD[Use lower of effective overnight price<br/>and tomorrow's cheapest overnight window]
 
@@ -177,7 +179,7 @@ flowchart TD
     R --> S
     S -- Yes --> T[Overnight reference = current overnight-window average]
     S -- No --> U[Overnight reference = higher of current average<br/>and valid stored price, if present]
-    T --> V["Morning uses overnight reference.<br/>Evening uses midday average when topped up;<br/>14:30 uses the lower overnight replacement cost."]
+    T --> V["Morning uses overnight reference.<br/>Evening uses midday average when topped up;<br/>16:00 uses the lower overnight replacement cost."]
     U --> V
     V --> W{Price meets applicable threshold?}
     AD --> W
@@ -254,7 +256,7 @@ Run the installer functions once per schedule:
 | Function | Action | Default time |
 | --- | --- | --- |
 | `installCalendarTrigger` | Installs or replaces only the calendar trigger | Approximately 16:00 |
-| `installFoxBatteryTrigger` | Installs or replaces all battery triggers | Approximately 10:15, 14:30, and 23:00 |
+| `installFoxBatteryTrigger` | Installs or replaces all battery triggers | Approximately 10:15, 16:00, and 23:00 |
 
 For a manual calendar run, execute `scheduleCheapestElectricity`. For a manual
 battery run, execute `syncFoxESSForTomorrow` to plan tomorrow,

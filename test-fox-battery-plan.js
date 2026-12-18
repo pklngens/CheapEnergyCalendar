@@ -1061,7 +1061,7 @@ test('afternoon run skips cleanly when tomorrow prices are unpublished', () => {
   assert.match(logs[0], /Warning: EnergyZero has not yet published all prices/);
 });
 
-test('afternoon trigger replaces old afternoon handlers and installs at 14:30', () => {
+test('afternoon trigger replaces old afternoon handlers and installs at 16:00', () => {
   const deleted = [];
   const created = [];
   const trigger = handler => ({ getHandlerFunction: () => handler });
@@ -1102,8 +1102,8 @@ test('afternoon trigger replaces old afternoon handlers and installs at 14:30', 
   ));
   assert.ok(created.some(schedule =>
     schedule.handler === 'syncFoxESSForAfternoon' &&
-    schedule.hour === 14 &&
-    schedule.minute === 30 &&
+    schedule.hour === 16 &&
+    schedule.minute === 0 &&
     schedule.zone === 'Europe/Amsterdam'
   ));
 });

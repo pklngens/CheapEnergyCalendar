@@ -1,6 +1,6 @@
 const FOX_SYNC_TRIGGER_HOUR = 23;
 const FOX_MIDDAY_TRIGGER_HOUR = 10;
-const FOX_AFTERNOON_TRIGGER_HOUR = 14;
+const FOX_AFTERNOON_TRIGGER_HOUR = 16;
 const FOX_BASE_URL = 'https://www.foxesscloud.com';
 const FOX_PRICE_API_URL = 'https://public.api.energyzero.nl/public/v1/prices';
 const FOX_PRICE_INTERVAL_MINUTES = 15;
@@ -138,7 +138,7 @@ function installFoxBatteryTrigger() {
     .timeBased()
     .everyDays(1)
     .atHour(FOX_AFTERNOON_TRIGGER_HOUR)
-    .nearMinute(30)
+    .nearMinute(0)
     .inTimezone(timeZone)
     .create();
 
@@ -151,7 +151,7 @@ function installFoxBatteryTrigger() {
     timeZone: timeZone
   }));
   Logger.log(formatFoxMessage(FOX_MESSAGES.LOG_messages.afternoonTriggerSet, {
-    time: `${FOX_AFTERNOON_TRIGGER_HOUR}:30`,
+    time: `${FOX_AFTERNOON_TRIGGER_HOUR}:00`,
     timeZone: timeZone
   }));
 }
@@ -193,7 +193,7 @@ function syncFoxESSForMidday() {
 }
 
 /**
- * Runs around 14:30 to re-evaluate tonight using tomorrow's overnight prices.
+ * Runs around 16:00 to re-evaluate tonight using tomorrow's overnight prices.
  */
 function syncFoxESSForAfternoon() {
   updateFoxChargeSchedule(false, true);
