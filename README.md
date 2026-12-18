@@ -5,9 +5,11 @@ This Google Apps Script project contains two independent schedules:
 - `CheapEnergyCalendar.gs` creates calendar events for the five cheapest
   electricity hours tomorrow.
 - `FoxBatteryManager.gs` plans and uploads tomorrow's Fox ESS battery schedule
-  from live battery charge and day-ahead EnergyZero prices.
+  from live battery charge and day-ahead prices.
 
-The battery manager does not read or depend on calendar events.
+Both use EnergyZero first and fall back to the Fraunhofer ISE Energy-Charts API
+only when EnergyZero reports unpublished or incomplete day-ahead prices. The
+battery manager does not read or depend on calendar events.
 
 Both scripts use the `base` price stream from the
 [EnergyZero public API](https://public.api.energyzero.nl/public/v1/prices).
@@ -37,9 +39,20 @@ an event containing a negative hourly average is blue.
 
 The calendar update runs at approximately 16:00 in the configured
 `SCRIPT_TIME_ZONE`. This allows for EnergyZero publication around 14:00 UTC in
-both winter and summer. Missing, malformed, non-finite, incomplete, or
-discontinuous price data stops the update before any calendar events are
-deleted or created.
+both winter and summer. The script queries EnergyZero first. If it reports the
+unpublished-date response, or returns an incomplete quarter-hour day, the
+script tries the Energy-Charts API for the Dutch bidding zone. That fallback
+must cover the entire local day with contiguous intervals; hourly values are
+expanded to four identical quarter-hours, and EUR/MWh values are converted to
+EUR/kWh. Calendar events use the source note `Bron: Energy-Charts API
+(fallback, marktprijs, exclusief btw).` when fallback prices are used.
+
+Malformed prices, network errors, and other EnergyZero HTTP errors retain the
+existing error behavior. If both sources lack a complete day, events remain
+untouched and the script retries approximately every 10 minutes for up to
+three hours using one-time Apps Script triggers. Retry logs include the target
+date and next delay in minutes; the final log says both sources remained
+unavailable for three hours.
 
 ## Battery script
 
@@ -132,16 +145,25 @@ today's cheapest qualifying charge window from 10:30 to 15:00. It updates the
 schedule for the rest of the day. The 16:00 afternoon trigger updates tonight's
 remaining schedule without scheduling a midday top-up. It uses tomorrow's
 cheapest overnight charging window as a replacement-cost reference, allowing
-discharge during tonight's peak when an overnight refill is economical. If
-EnergyZero has not published tomorrow's complete prices yet, the afternoon
-trigger logs a warning and leaves the schedule unchanged; the 23:00 trigger
-will plan tomorrow later. The afternoon trigger shares the calendar's 16:00
-run time so tomorrow's prices are more likely to be published before the
-replacement-cost calculation. Elapsed intervals before either daytime trigger
-are collapsed into one leading mode matching the first active interval,
-conserving `maxGroupCount` schedule groups. Price windows use local clock times;
-on the autumn clock change, repeated quarter-hour prices are averaged by local
-time before planning so the schedule contains no duplicate clock slots.
+discharge during tonight's peak when an overnight refill is economical.
+EnergyZero is queried first; only its unpublished-day response or an incomplete
+day triggers the Energy-Charts fallback. Fallback prices are validated for the
+whole local day and normalized to contiguous 15-minute EUR/kWh intervals
+before consumer costs and planner validation are applied. Other EnergyZero
+network or HTTP errors retain the existing retry and notification behavior.
+If both sources fail for tomorrow, the afternoon trigger leaves the schedule
+unchanged, sends no failure alert, and retries every approximately 10 minutes
+for up to three hours. If prices remain unavailable, retries stop; the 23:00
+trigger will plan tomorrow later. Retry logs include the target date and next
+delay in minutes, and the final log reports both sources unavailable for three
+hours. Successful fallback use is logged. The afternoon trigger shares the
+calendar's 16:00 run time so tomorrow's prices are more likely to be published
+before the replacement-cost calculation. Elapsed intervals before either
+daytime trigger are collapsed into one leading mode matching the first active
+interval, conserving `maxGroupCount` schedule groups. Price windows use local
+clock times; on the autumn clock change, repeated quarter-hour prices are
+averaged by local time before planning so the schedule contains no duplicate
+clock slots.
 
 `SelfUse` relies on the existing HomeWizard P1 zero-export setup. The battery
 manager does not communicate with the P1 meter.
@@ -150,38 +172,44 @@ manager does not communicate with the P1 meter.
 
 ```mermaid
 flowchart TD
-    A[23:00 daily plan] --> B{SoC >= 85%?}
-    B -- Yes --> C[Skip primary overnight charge<br/>Use hypothetical overnight window]
-    B -- No --> D[Plan required overnight charge<br/>in cheapest 00:00-07:00 window]
-    C --> E[Estimate midday top-up at 60% of full-charge quarters]
+    A["23:00 daily plan"] --> B{"SoC >= 85%?"}
+    B -- Yes --> C["Skip primary overnight charge<br/>Use hypothetical overnight window"]
+    B -- No --> D["Plan required overnight charge<br/>in cheapest 00:00-07:00 window"]
+    C --> E["Estimate midday top-up at 60% of full-charge quarters"]
     D --> E
-    E --> F{Both midday price checks pass?}
+    E --> F{"Both midday price checks pass?"}
     F -- Yes --> G[Schedule estimated midday ForceCharge quarters]
     F -- No --> H[Do not schedule midday top-up]
 
-    I[10:15 re-evaluation reads live SoC] --> J{Charge quarters remain<br/>and SoC is below 85%?}
-    J -- Yes --> K[Evaluate required-length window<br/>from 10:30-15:00]
-    K --> L{Both midday price checks pass?}
+    I["10:15 re-evaluation reads live SoC"] --> J{"Charge quarters remain<br/>and SoC is below 85%?"}
+    J -- Yes --> K["Evaluate required-length window<br/>from 10:30-15:00"]
+    K --> L{"Both midday price checks pass?"}
     L -- Yes --> M[Schedule remaining ForceCharge quarters]
     L -- No --> N[Do not schedule midday top-up]
     J -- No --> O[Do not schedule midday top-up]
 
-    AA[16:00 afternoon update] --> AB{Tomorrow prices published?}
-    AB -- No --> AC[Warn and leave schedule unchanged]
-    AB -- Yes --> AD[Use lower of effective overnight price<br/>and tomorrow's cheapest overnight window]
+    AA["16:00 afternoon update"] --> AB{"EnergyZero prices complete?"}
+    AB -- Yes --> AD["Use lower of effective overnight price<br/>and tomorrow's cheapest overnight window"]
+    AB -- No --> fallback["Fetch Energy-Charts fallback"]
+    fallback --> fallbackComplete{"Complete local day?"}
+    fallbackComplete -- Yes --> AD
+    fallbackComplete -- No --> retryCheck{"Three-hour retry window remains?"}
+    retryCheck -- Yes --> retryWait["Leave schedule unchanged.<br/>Retry after about 10 minutes."]
+    retryWait --> AB
+    retryCheck -- No --> retryEnd["Leave schedule unchanged.<br/>Stop retries."]
 
-    A --> P{SoC at or below minSocOnGrid + 5?}
+    A --> P{"SoC at or below minSocOnGrid + 5?"}
     I --> P
     AD --> P
     P -- Yes --> Q[Delete stored charge price<br/>Treat as unset]
     P -- No --> R[Read valid stored charge price<br/>if present]
     Q --> S{Primary overnight charge scheduled?}
     R --> S
-    S -- Yes --> T[Overnight reference = current overnight-window average]
-    S -- No --> U[Overnight reference = higher of current average<br/>and valid stored price, if present]
+    S -- Yes --> T["Overnight reference = current overnight-window average"]
+    S -- No --> U["Overnight reference = higher of current average<br/>and valid stored price, if present"]
     T --> V["Morning uses overnight reference.<br/>Evening uses midday average when topped up;<br/>16:00 uses the lower overnight replacement cost."]
     U --> V
-    V --> W{Price meets applicable threshold?}
+    V --> W{"Price meets applicable threshold?"}
     AD --> W
     W -- Yes --> X[SelfUse]
     W -- No --> Y[Backup]
@@ -224,6 +252,11 @@ flowchart TD
 
    `LAST_CHARGE_AVG_PRICE_EUR` is managed automatically by the battery script;
    do not configure it manually.
+   `CALENDAR_PRICE_RETRY_STATE` and `FOX_AFTERNOON_PRICE_RETRY_STATE` are
+   script-managed retry state; do not configure them manually. Each is stored
+   as JSON with a target date (`yyyy-MM-dd`), retry deadline (finite epoch
+   milliseconds), and pending trigger ID (a non-empty string or `null`).
+   Installers clear their script's retry state and pending retry trigger.
    `FOX_BATTERY_CAPACITY_WH` is the connected battery's capacity, not the
    inverter's power rating; `FOX_FD_POWER_W` is the charging power. Configure
    both for the actual battery and supported charge power.
@@ -274,11 +307,13 @@ not necessarily at an exact minute.
 
 ## Script configuration
 
-Calendar constants, event text, the 16:00 trigger hour, and the five-hour
+Calendar constants, event text, the 16:00 trigger hour, the 10-minute retry
+interval, three-hour retry window, Energy-Charts NL fallback, and five-hour
 selection are at the top of `CheapEnergyCalendar.gs`.
 
-Battery constants, including the 10:00, 14:00, and 23:00 trigger hours,
-15-minute interval,
+Battery constants, including the 10:15, 16:00, and 23:00 trigger times,
+10-minute retry interval, three-hour afternoon retry window, Energy-Charts NL
+fallback, 15-minute interval,
 `FOX_STORED_PRICE_PROPERTY` (`LAST_CHARGE_AVG_PRICE_EUR`, managed automatically;
 not a manually configured Script Property),
 `FOX_NEGATIVE_PRICE_CHARGE_THRESHOLD_EUR` (default `0` EUR/kWh), 90% charge
@@ -301,9 +336,10 @@ preserve the `{hours}`, `{minPrice}`, `{maxPrice}`, and `{average}` placeholders
 
 ## Battery plan tests
 
-Run `node --test test-fox-battery-plan.js` with Node.js 18 or later for offline
-planning checks. The tests use Node's built-in test runner, so no npm packages
-or install step are needed. On Windows, install Node.js LTS with
+Run `node --test test-calendar-price-retry.js test-fox-battery-plan.js` with
+Node.js 18 or later for offline retry and battery-planning checks. The tests use
+Node's built-in test runner, so no npm packages or install step are needed. On
+Windows, install Node.js LTS with
 `winget install --id OpenJS.NodeJS.LTS --exact`. These tests use simulated
 data and do not contact Fox ESS.
 

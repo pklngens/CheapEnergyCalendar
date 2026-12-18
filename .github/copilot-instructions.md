@@ -4,17 +4,35 @@
 
 This repository contains two Google Apps Script files: `CheapEnergyCalendar.gs`
 manages calendar events, and `FoxBatteryManager.gs` independently plans and
-syncs a battery schedule. Both use EnergyZero's Dutch day-ahead price API, but
-the battery manager does not consume calendar events.
+syncs a battery schedule. Both query EnergyZero's Dutch day-ahead price API
+first and use the Fraunhofer ISE Energy-Charts API only for unpublished or
+incomplete days; the battery manager does not consume calendar events.
 
 The calendar flow is implemented in `scheduleCheapestElectricity`: validate
 the API response and 15-minute intervals, keep only the requested Dutch day,
 average four intervals per hour, select the cheapest hours, then replace
 matching calendar events and create events for contiguous selected hours. The
-battery flow has three handlers: `syncFoxESSForMidday` at 10:15,
+battery flow has three daily handlers: `syncFoxESSForMidday` at 10:15,
 `syncFoxESSForAfternoon` at 16:00, and `syncFoxESSForTomorrow` at 23:00.
-`installCalendarTrigger` manages only the calendar handler, while
-`installFoxBatteryTrigger` manages all battery handlers.
+The calendar and Fox afternoon flows retry unpublished prices every 10 minutes
+for up to three hours using one-time triggers, and only after EnergyZero and
+the Energy-Charts NL fallback both fail, without replacing existing calendar
+events or the Fox schedule. Query EnergyZero first; use Energy-Charts only for
+the unpublished-date response or incomplete day. Normalize its `unix_seconds`
+and `price` arrays to complete contiguous 15-minute local-day intervals,
+expanding hourly prices and converting EUR/MWh to EUR/kWh. Preserve existing
+network and other HTTP-error handling. `installCalendarTrigger` manages the
+calendar handler and clears calendar retries, while `installFoxBatteryTrigger`
+manages all battery handlers and clears afternoon retries.
+When investigating live price availability, report the bidding zone, requested
+local date and time-zone bounds, HTTP status or error, interval count, and
+returned time range. Distinguish an unpublished or incomplete future day from
+an API contract change; claim a contract change only with evidence from the
+API documentation or a changed response shape.
+`CALENDAR_PRICE_RETRY_STATE` and `FOX_AFTERNOON_PRICE_RETRY_STATE` are
+script-managed JSON properties, not user configuration; validate their ISO
+date, finite epoch deadline, and optional trigger ID, and keep them out of the
+manually configured properties table.
 Keep the setup and behavior documented in `README.md` aligned with the scripts.
 When changing scheduling behavior or tuning constants, update the matching
 README behavior description and constants summary in the same change. Document
@@ -24,6 +42,9 @@ documentation work. Review the `Daily Decision Flow` Mermaid diagram whenever
 the scheduling branches change. Quote labels containing formulas, comparison
 operators, percentages, or punctuation as needed, and verify that the edited
 diagram is valid for GitHub rendering.
+Use a Mermaid parser or renderer compatible with GitHub when one is available.
+If validation is limited to static inspection, say so rather than claiming the
+diagram was rendered successfully.
 After changing a trigger time, constant, threshold, or log format, search the
 scripts, tests, README, and these instructions for stale values or descriptions
 and update every affected reference.
@@ -36,15 +57,17 @@ against the code's requiredness, defaults, accepted values, and validation.
 ## Build, test, and lint
 
 There is no configured build or lint command. The scripts are run from the
-Google Apps Script editor. The offline battery-plan tests use Node.js 18 or
-later and can be run with `node --test test-fox-battery-plan.js`; they use
+Google Apps Script editor. The offline retry and battery-plan tests use Node.js
+18 or later and can be run with
+`node --test test-calendar-price-retry.js test-fox-battery-plan.js`; they use
 Node's built-in test runner and need no npm dependencies. For a manual calendar
 run, execute `scheduleCheapestElectricity`; it makes a live API request and
 modifies the configured calendar. `syncFoxESSForTomorrow` makes live Fox ESS
 API calls and modifies the battery scheduler. Run each install function only
 when setting up or reinstalling its respective trigger.
 On Windows, if `node` is not available on `PATH` after installation, run the
-tests with `& 'C:\Program Files\nodejs\node.exe' --test test-fox-battery-plan.js`.
+tests with
+`& 'C:\Program Files\nodejs\node.exe' --test test-calendar-price-retry.js test-fox-battery-plan.js`.
 
 ## Code conventions
 
@@ -72,8 +95,9 @@ tests with `& 'C:\Program Files\nodejs\node.exe' --test test-fox-battery-plan.js
 - Preserve the validation-before-calendar-mutation flow. Reject missing,
   malformed, non-finite, or discontinuous API data, and require exactly four
   quarter-hour prices per hour before deleting or creating events.
-- Use the EnergyZero `base` price stream, which is in EUR/kWh excluding VAT.
-  Do not convert it from EUR/MWh.
+- Use the EnergyZero `base` price stream, which is in EUR/kWh excluding VAT;
+  do not convert it from EUR/MWh. Only Energy-Charts fallback prices are in
+  EUR/MWh and must be divided by 1000.
 - The battery manager reads SoC via `/op/v0/device/real/query` with
   `{sn: deviceSN, variables: ['SoC']}` and validates the returned percentage.
   Use the configurable 17:00–20:00 evening benchmark defined by
@@ -91,8 +115,9 @@ tests with `& 'C:\Program Files\nodejs\node.exe' --test test-fox-battery-plan.js
   tomorrow's cheapest 00:00-07:00 window average for the evening reference,
   while retaining the same efficiency, degradation, minimum-profit, and
   evening-average-floor calculations. Do not schedule a midday top-up in this
-  run. If tomorrow's prices are unpublished, log a warning and return without
-  updating the schedule or sending a failure alert. For the 23:00 plan, size
+  run. If tomorrow's prices are unpublished in EnergyZero and Energy-Charts,
+  log a warning, preserve the schedule, and retry every 10 minutes for up to
+  three hours without sending a failure alert. For the 23:00 plan, size
   the midday top-up as
   `Math.max(1, Math.ceil(fullChargeQuarters * 0.6))`; the 10:15 re-evaluation
   continues to use `requiredQuarters`.
@@ -129,6 +154,10 @@ tests with `& 'C:\Program Files\nodejs\node.exe' --test test-fox-battery-plan.js
 - Use epoch timestamps for interval continuity and hour grouping. The calendar
   trigger runs at 16:00 and battery triggers run at 10:15, 16:00, and 23:00 in
   `Europe/Amsterdam` to allow for price publication and overnight scheduling.
+  Explain trigger times as approximate local times, not guarantees that prices
+  have been published. When discussing UTC timing, account for Amsterdam's
+  offset: 16:00 is 15:00 UTC in winter and 14:00 UTC in summer; rely on the
+  documented retry/fallback behavior for later publication.
   The time zone comes from the `SCRIPT_TIME_ZONE` Script Property; reinstall
   both triggers after changing it. Avoid depending on the machine's local time
   zone.
